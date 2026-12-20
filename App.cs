@@ -1,0 +1,517 @@
+// The window: shows the list, the sliders and the preview, and calls Core.cs.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Shapes;
+
+namespace ScenarioTweaker
+{
+    public static class Program
+    {
+        [STAThread]
+        public static void Main()
+        {
+            var app = new Application();
+            app.DispatcherUnhandledException += (s, e) =>
+            {
+                MessageBox.Show("Something went wrong, and nothing was saved.\n\n" + e.Exception.Message, "Scenario Tweaker");
+                e.Handled = true;
+            };
+            app.Run(new MainView(Library.Find()).Window);
+        }
+    }
+
+    // A row of values to tick, plus a box for any other value.
+    class ChipRow
+    {
+        readonly WrapPanel panel;
+        readonly TextBox other;
+        readonly double min, max;
+
+        public ChipRow(WrapPanel panel, TextBox other, string unit, double min, double max, Action changed, params double[] values)
+        {
+            this.panel = panel; this.other = other; this.min = min; this.max = max;
+            foreach (double v in values)
+            {
+                var chip = new ToggleButton { Content = v.ToString(CultureInfo.InvariantCulture) + unit, Tag = v };
+                chip.Click += (s, e) => changed();
+                panel.Children.Add(chip);
+            }
+            other.TextChanged += (s, e) => changed();
+        }
+
+        public bool Enabled { set { panel.IsEnabled = other.IsEnabled = value; panel.Opacity = value ? 1 : 0.3; } get { return panel.IsEnabled; } }
+
+        public bool Wrong { get { double v; return Enabled && other.Text.Trim().Length > 0 && !Typed(out v); } }
+
+        bool Typed(out double v)
+        {
+            return double.TryParse(other.Text.Trim().TrimEnd('%').Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out v) && v >= min && v <= max;
+        }
+
+        // Everything ticked or typed, lowest first.
+        public List<double> Values()
+        {
+            if (!Enabled) return new List<double>();
+            var all = panel.Children.OfType<ToggleButton>().Where(c => c.IsChecked == true).Select(c => (double)c.Tag).ToList();
+            double v;
+            if (Typed(out v)) all.Add(v);
+            return all.Distinct().OrderBy(x => x).ToList();
+        }
+
+        public void Clear()
+        {
+            foreach (ToggleButton c in panel.Children.OfType<ToggleButton>()) c.IsChecked = false;
+            other.Text = "";
+        }
+    }
+
+    // One copy that will be made.
+    class Plan { public string Name; public Change Change; }
+
+    public class MainView
+    {
+        public Window Window { get; private set; }
+        Library library;
+        List<ScenarioInfo> all = new List<ScenarioInfo>();
+        Scenario current;
+        List<ScenarioInfo> found = new List<ScenarioInfo>();
+        int foundTotal, searchNumber, openNumber;
+        const int MostCopies = 60;
+        ChipRow health, regen;
+        bool nameIsMine, busy;
+        double phaseBefore, phaseAfter, speedShown = 1;
+        bool running, ballsMove;
+        Canvas areaBefore, areaAfter;
+        Rectangle ballBefore, ballAfter;
+        readonly TranslateTransform moveBefore = new TranslateTransform(), moveAfter = new TranslateTransform();
+        readonly System.Diagnostics.Stopwatch frameClock = new System.Diagnostics.Stopwatch();
+
+        TextBox search, sizeBox, speedBox, copyName;
+        ListBox list;
+        Slider sizeSlider, speedSlider;
+        TextBlock status;
+        Button create;
+
+        T Get<T>(string name) where T : class { return (T)Window.FindName(name); }
+
+        public MainView(Library lib)
+        {
+            library = lib;
+            using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Window.xaml"))
+                Window = (Window)XamlReader.Load(s);
+            search = Get<TextBox>("Search"); sizeBox = Get<TextBox>("SizeBox"); speedBox = Get<TextBox>("SpeedBox");
+            copyName = Get<TextBox>("CopyName"); list = Get<ListBox>("Scenarios"); status = Get<TextBlock>("Status");
+            sizeSlider = Get<Slider>("SizeSlider"); speedSlider = Get<Slider>("SpeedSlider"); create = Get<Button>("Create");
+
+            search.TextChanged += (s, e) => { if (IsOnline) SearchOnline(false); else Filter(); };
+            Get<RadioButton>("Local").Checked += (s, e) => { searchNumber++; Filter(); };
+            Get<RadioButton>("Online").Checked += (s, e) => SearchOnline(false);
+            list.SelectionChanged += (s, e) => { if (list.SelectedItem != null) Choose((ScenarioInfo)list.SelectedItem); };
+            Connect(sizeSlider, sizeBox);
+            Connect(speedSlider, speedBox);
+            health = new ChipRow(Get<WrapPanel>("HealthChips"), Get<TextBox>("HealthOther"), "%", 1, 10000, Update, 20, 50, 80, 90, 110, 130, 150, 200, 300);
+            regen = new ChipRow(Get<WrapPanel>("RegenChips"), Get<TextBox>("RegenOther"), "%", 0, 100000, Update, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100);
+            copyName.TextChanged += (s, e) => { if (!busy) { nameIsMine = copyName.Text.Trim().Length > 0; Update(); } };
+            Get<Button>("Reset").Click += (s, e) => { SetPercent(sizeBox, 100); SetPercent(speedBox, 100); health.Clear(); regen.Clear(); Update(); };
+            Get<Button>("Refresh").Click += (s, e) => { if (IsOnline) SearchOnline(found.Count > 0); else LoadList(); };
+            Get<Button>("PickFolder").Click += (s, e) => PickFolder();
+            Get<ItemsControl>("TargetsList").AddHandler(CheckBox.ClickEvent, new RoutedEventHandler((s, e) => Update()));
+            create.Click += (s, e) => Create();
+            Window.Loaded += (s, e) => LoadList();
+            Window.SourceInitialized += (s, e) => Look.DarkTitleBar(Window);
+            Get<Image>("Art").Source = Look.DottedBall(930);
+            areaBefore = Get<Canvas>("Before"); areaAfter = Get<Canvas>("After");
+            ballBefore = Get<Rectangle>("BallBefore"); ballAfter = Get<Rectangle>("BallAfter");
+            ballBefore.RenderTransform = moveBefore; ballAfter.RenderTransform = moveAfter;
+            areaBefore.SizeChanged += (s, e) => PlaceBalls();
+            areaAfter.SizeChanged += (s, e) => PlaceBalls();
+            Window.Activated += (s, e) => Run(true);
+            Window.Deactivated += (s, e) => Run(false);
+            Window.Closed += (s, e) => Run(false);
+        }
+
+        // ---- The list ----
+
+        async void LoadList()
+        {
+            if (library == null) { AskForFolder(); return; }
+            Get<TextBlock>("Count").Text = "Reading your scenarios...";
+            all = await Task.Run(() => library.List());
+            if (!IsOnline) Filter();
+            if (current != null) return;
+            if (all.Count == 0) Message("No scenarios found", "Download a scenario in KovaaK's, then press Refresh.", false);
+            else Message("Pick a scenario", "Choose one on the left, then make its targets bigger, smaller, faster or slower.", false);
+        }
+
+        bool IsOnline { get { return Get<RadioButton>("Online").IsChecked == true; } }
+
+        void ShowHint(string text)
+        {
+            Get<TextBlock>("SearchHint").Text = text;
+            Get<TextBlock>("SearchHint").Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // Looks through KovaaK's online list. "more" adds the next page to what is already shown.
+        async void SearchOnline(bool more)
+        {
+            ShowHint("Search all online scenarios");
+            int mine = ++searchNumber;
+            string words = search.Text;
+            var count = Get<TextBlock>("Count");
+            var button = Get<Button>("Refresh");
+            button.IsEnabled = false;
+            button.Content = "Show more";
+            count.Text = "Searching...";
+            if (!more) { found = new List<ScenarioInfo>(); list.ItemsSource = null; }
+            try
+            {
+                await Task.Delay(more ? 0 : 350);           // wait until the typing stops
+                if (mine != searchNumber) return;
+                int page = found.Count / OnlineList.PageSize;
+                OnlinePage answer = await Task.Run(() => OnlineList.Search(words, page));
+                if (mine != searchNumber) return;           // a newer search has started
+                var chosen = list.SelectedItem;
+                found = found.Concat(answer.Items).ToList();
+                foundTotal = answer.Total;
+                list.ItemsSource = found;
+                list.SelectedItem = chosen;
+                count.Text = found.Count == 0 ? "Nothing found" : "Showing " + found.Count + " of " + foundTotal.ToString("N0", CultureInfo.InvariantCulture);
+                button.IsEnabled = answer.Items.Count > 0 && found.Count < foundTotal;
+            }
+            catch (OnlineException e)
+            {
+                if (mine != searchNumber) return;
+                count.Text = "Couldn't search";
+                button.Content = "Try again";
+                button.IsEnabled = true;
+                ShowMessage("Online search isn't working", e.Message);
+            }
+        }
+
+        void Filter()
+        {
+            ShowHint("Search your scenarios");
+            Get<Button>("Refresh").Content = "Refresh";
+            Get<Button>("Refresh").IsEnabled = true;
+            string[] words = search.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var chosen = list.SelectedItem as ScenarioInfo;
+            var shown = all.Where(x => words.All(w => (x.Name + " " + x.Author).IndexOf(w, StringComparison.CurrentCultureIgnoreCase) >= 0)).ToList();
+            list.ItemsSource = shown;
+            if (chosen != null) list.SelectedItem = shown.FirstOrDefault(x => x.Path == chosen.Path);
+            Get<TextBlock>("Count").Text = shown.Count == all.Count ? all.Count + " scenarios" : shown.Count + " of " + all.Count + " scenarios";
+        }
+
+        void Message(string title, string text, bool folder)
+        {
+            Get<TextBlock>("EmptyTitle").Text = title;
+            Get<TextBlock>("EmptyText").Text = text;
+            Get<Button>("PickFolder").Visibility = folder ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        void AskForFolder()
+        {
+            Get<TextBlock>("Count").Text = "";
+            Message("KovaaK's wasn't found", "Choose the folder where Steam installed KovaaK's. It's usually called FPSAimTrainer.", true);
+        }
+
+        void PickFolder()
+        {
+            using (var d = new System.Windows.Forms.FolderBrowserDialog { Description = "Choose the FPSAimTrainer folder", ShowNewFolderButton = false })
+            {
+                if (d.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+                library = Library.FromPicked(d.SelectedPath);
+            }
+            if (library == null) Message("That isn't the KovaaK's folder", "Look for steamapps, then common, then FPSAimTrainer.", true);
+            else LoadList();
+        }
+
+        // ---- One scenario ----
+
+        // Shows a message where the editor normally is.
+        void ShowMessage(string title, string text)
+        {
+            current = null; Window.Tag = null;
+            Get<DockPanel>("Editor").Visibility = Visibility.Collapsed;
+            Get<StackPanel>("Empty").Visibility = Visibility.Visible;
+            Message(title, text, false);
+        }
+
+        // Opens a scenario, fetching it through Steam first if it isn't on this PC.
+        async void Choose(ScenarioInfo info)
+        {
+            int mine = ++openNumber;
+            if (info.OnlineId == 0) { Open(info); return; }
+            if (library == null) { ShowMessage("KovaaK's wasn't found", "The app needs KovaaK's on this PC to fetch online scenarios."); return; }
+            // Workshop copy first. A few come with the game and are only in its own folder.
+            ScenarioInfo here = all.OrderBy(x => x.IsMine).FirstOrDefault(x => string.Equals(x.Name, info.Name, StringComparison.OrdinalIgnoreCase));
+            if (here != null) { Open(here); return; }
+
+            ShowMessage("Getting " + info.Name, "Steam is fetching it. This usually takes a few seconds.");
+            try
+            {
+                await Task.Delay(300);                      // skip ones the person is only passing with the arrow keys
+                if (mine != openNumber) return;
+                string path = await Task.Run(() => mine != openNumber ? null : SteamFetcher.Fetch(library.GameFolder, info.Name, OnlineList.Uploader(info.OnlineId)));
+                if (path == null) return;
+                here = new ScenarioInfo { Path = path, Name = info.Name, Author = info.Author };
+                if (!all.Any(x => x.Path == path)) all = all.Concat(new[] { here }).OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+                if (mine == openNumber) Open(here);
+            }
+            catch (OnlineException e) { if (mine == openNumber) ShowMessage("Couldn't get this scenario", e.Message); }
+        }
+
+        void Open(ScenarioInfo info)
+        {
+            if (current != null && Equals(Window.Tag, info.Path)) return;
+            try { current = Scenario.Load(info.Path); }
+            catch (Exception e)
+            {
+                if (!(e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)) throw;
+                ShowMessage("This scenario can't be opened", e.Message);
+                return;
+            }
+            Window.Tag = info.Path;
+            nameIsMine = false;
+            Get<TextBlock>("Title").Text = current.Name;
+            Get<TextBlock>("Subtitle").Text = info.Detail;
+            Get<ItemsControl>("TargetsList").ItemsSource = current.Targets;
+            Get<StackPanel>("TargetsPanel").Visibility = current.Targets.Count > 1 || current.Targets.Any(t => !t.Selected) ? Visibility.Visible : Visibility.Collapsed;
+            Get<StackPanel>("Empty").Visibility = Visibility.Collapsed;
+            Get<DockPanel>("Editor").Visibility = Visibility.Visible;
+            Update();
+        }
+
+        // Keeps a slider and its number box in step. The box can go past the slider's ends.
+        void Connect(Slider slider, TextBox box)
+        {
+            box.Text = "100";
+            slider.ValueChanged += (s, e) => { if (!busy) SetPercent(box, slider.IsKeyboardFocused ? Math.Round(slider.Value) : Math.Round(slider.Value / 5) * 5); };
+            box.TextChanged += (s, e) =>
+            {
+                double v;
+                if (Percent(box, out v)) { bool was = busy; busy = true; slider.Value = v; busy = was; }
+                Update();
+            };
+        }
+
+        static void SetPercent(TextBox box, double v) { box.Text = v.ToString("0.#", CultureInfo.InvariantCulture); }
+
+        static bool Percent(TextBox box, out double v)
+        {
+            return double.TryParse(box.Text.Trim().TrimEnd('%').Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out v) && v >= 1 && v <= 1000;
+        }
+
+        List<Target> Picked() { return current.Targets.Where(t => t.Selected).ToList(); }
+
+        // Every copy the person is asking for: each ticked health with each ticked regen.
+        // Returns null if a box has no usable number.
+        List<Change> AllWanted()
+        {
+            Change b = Wanted();
+            if (b == null || health.Wrong || regen.Wrong) return null;
+            var all = from h in OrKeep(health.Values().Select(v => v / 100), 1)
+                      from r in OrKeep(regen.Values().Select(v => v / 100), -1)
+                      select new Change { Size = b.Size, Speed = b.Speed, Health = h, Regen = r };
+            return all.Where(c => !c.IsNothing).ToList();
+        }
+
+        static IEnumerable<double> OrKeep(IEnumerable<double> values, double keep) { return values.DefaultIfEmpty(keep); }
+
+        // Names the copies. One copy gets exactly the name in the box; several get their own ending each.
+        List<Plan> Plans(List<Change> changes)
+        {
+            string name = copyName.Text.Trim();
+            return changes.Select(c => new Plan { Change = c, Name = changes.Count == 1 ? name : (name + Scenario.Ending(c)).Trim() }).ToList();
+        }
+
+        // The size and speed being asked for, shared by every copy.
+        Change Wanted()
+        {
+            double size, speed;
+            if (!Percent(sizeBox, out size) || !Percent(speedBox, out speed)) return null;
+            return new Change { Size = size / 100, Speed = Picked().Any(t => t.Speed > 0) ? speed / 100 : 1 };
+        }
+
+        void Update()
+        {
+            if (current == null) return;
+            List<Target> picked = Picked();
+            bool moves = picked.Any(t => t.Speed > 0);
+            speedSlider.IsEnabled = speedBox.IsEnabled = moves;
+            bool heals = current.CanKill && picked.Any(t => t.Regen >= 0);
+            health.Enabled = current.CanKill;
+            regen.Enabled = heals;
+            Get<TextBlock>("TargetsTitle").Text = "Targets to change (" + picked.Count + " of " + current.Targets.Count + ")";
+            var notes = new List<string>();
+            if (picked.Count > 0 && !moves) notes.Add("These targets don't move by themselves.");
+            if (!current.CanKill) notes.Add("These targets can't be killed, so HP and Regen are off.");
+            else if (!heals && picked.Count > 0) notes.Add("These targets lose health by themselves, so Regen is off.");
+            Get<TextBlock>("Note").Text = notes.Count > 0 ? string.Join(" ", notes) : "The timer always stays the same as the original.";
+
+            List<Change> changes = AllWanted();
+            Change change = changes == null ? null : changes.FirstOrDefault() ?? new Change();
+            bool several = changes != null && changes.Count > 1;
+            if (change != null && !nameIsMine)
+            {
+                busy = true;
+                copyName.Text = current.SuggestName(several ? new Change { Size = change.Size, Speed = change.Speed } : change);
+                busy = false;
+            }
+            List<Plan> plans = changes == null ? new List<Plan>() : Plans(changes);
+            List<Plan> fresh = Fresh(plans);
+            Get<TextBlock>("NameLabel").Text = several ? "Start of each name" : "Name of your copy";
+            Get<TextBlock>("AfterLabel").Text = several ? "Your copies (first of " + changes.Count + ")" : "Your copy";
+            create.Content = several ? "Create " + Math.Max(fresh.Count, 1) + (fresh.Count > 1 ? " copies" : " copy") : "Create copy";
+            string problem =
+                change == null ? Wrong() :
+                picked.Count == 0 ? "Tick at least one target to change." :
+                change.IsNothing ? "Move a slider or tick a value to change something." :
+                changes.Count > MostCopies ? "That would make " + changes.Count + " copies. The most at once is " + MostCopies + ", so untick a few." :
+                fresh.Count == 0 && several ? "You already have all of these copies." :
+                library.NameProblem((fresh.FirstOrDefault() ?? plans[0]).Name, all);
+            create.IsEnabled = problem == null;
+            Say(problem ?? (several ? Names(fresh, plans.Count - fresh.Count) : "Your original stays exactly as it is."), false);
+            DrawBalls(picked, change);
+        }
+
+        string Wrong()
+        {
+            return health.Wrong ? "Type an HP percentage from 1 to 10000." :
+                regen.Wrong ? "Type a Regen percentage from 0 to 100000." :
+                "Type a percentage from 1 to 1000.";
+        }
+
+        // Leaves out copies that already exist.
+        List<Plan> Fresh(List<Plan> plans)
+        {
+            var taken = new HashSet<string>(all.Select(s => s.Name), StringComparer.OrdinalIgnoreCase);
+            return plans.Where(p => !taken.Contains(p.Name)).ToList();
+        }
+
+        static string Names(List<Plan> plans, int skipped)
+        {
+            string s = string.Join(", ", plans.Take(3).Select(p => "\"" + p.Name + "\""));
+            if (plans.Count > 3) s += " and " + (plans.Count - 3) + " more";
+            return s + "." + (skipped > 0 ? " Skipping " + skipped + " you already have." : "");
+        }
+
+        void Say(string text, bool good)
+        {
+            status.Text = text;
+            status.Foreground = (Brush)Window.FindResource(good ? "Accent" : "Soft");
+            status.FontWeight = good ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+
+        void Create()
+        {
+            List<Plan> todo = Fresh(Plans(AllWanted()));
+            int made = 0;
+            string trouble = null;
+            foreach (Plan p in todo)
+            {
+                trouble = library.NameProblem(p.Name, all);
+                if (trouble != null) break;
+                try
+                {
+                    string path = library.Save(p.Name, current.Build(p.Name, p.Change, Picked()));
+                    all.Add(new ScenarioInfo { Path = path, Name = p.Name, Author = current.Author, IsMine = true });
+                    made++;
+                }
+                catch (UnauthorizedAccessException) { trouble = "Windows didn't let the app save into the KovaaK's folder."; break; }
+                catch (IOException e) { trouble = e.Message; break; }
+            }
+            all = all.OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            if (!IsOnline) Filter();
+            create.IsEnabled = trouble != null;
+            if (trouble != null) Say((made > 0 ? "Made " + made + " of " + todo.Count + ", then stopped. " : "Nothing was saved. ") + trouble, false);
+            else Say(made == 1 ? "Done! In KovaaK's, search for \"" + todo[0].Name + "\"." : "Done! Made " + made + " copies. In KovaaK's, search for \"" + copyName.Text.Trim() + "\".", true);
+        }
+
+        // ---- The preview ----
+
+        void DrawBalls(List<Target> picked, Change change)
+        {
+            Target t = picked.OrderByDescending(x => x.Radius).FirstOrDefault() ?? current.Targets.FirstOrDefault();
+            if (t == null) return;
+            double w = Math.Max(t.Radius * 2, 1), h = t.Shape == "Spheroid" ? w : Math.Max(t.Height, w);
+            double fit = 46 / Math.Max(w, h), size = change == null ? 1 : change.Size;
+            Shape(ballBefore, w * fit, h * fit);
+            Shape(ballAfter, w * fit * size, h * fit * size);
+            Get<TextBlock>("BeforeInfo").Text = Describe(t, new Change());
+            Get<TextBlock>("AfterInfo").Text = Describe(t, change ?? new Change());
+            speedShown = change == null ? 1 : change.Speed;
+            ballsMove = speedSlider.IsEnabled && SystemParameters.ClientAreaAnimation;
+            PlaceBalls();
+        }
+
+        string Describe(Target t, Change c)
+        {
+            Func<double, string, string> n = (v, f) => v.ToString(f, CultureInfo.InvariantCulture);
+            var parts = new List<string> { "Size " + n(t.Radius * 2 * c.Size, "0.#") };
+            if (t.Speed > 0) parts.Add("Speed " + n(t.Speed * c.Speed, "0.#"));
+            if (current.CanKill && t.Health > 0)
+            {
+                double health = t.Health * c.Health;
+                int hits = current.HitsFor(health);
+                if (hits > 0) parts.Add(hits == 1 || !current.HoldToFire ? hits + (current.HoldToFire ? " hit" : " click") + (hits == 1 ? "" : "s") + " to kill" : "Kill in " + n(current.KillTime(health), "0.00") + " s");
+            }
+            double heal = c.Regen >= 0 && t.Regen >= 0 ? c.Regen : t.Health > 0 ? t.Regen / (t.Health * c.Health) : 0;
+            if (current.CanKill && heal > 0) parts.Add("Heals " + n(heal * 100, "0.#") + "% a second");
+            return string.Join("  ·  ", parts);
+        }
+
+        static void Shape(Rectangle r, double w, double h)
+        {
+            r.Width = Math.Max(w, 3); r.Height = Math.Max(h, 3);
+            r.RadiusX = r.RadiusY = r.Width / 2;
+        }
+
+        // Follows the screen's own refresh rate, and only while this window is the active one,
+        // so it never takes power away from KovaaK's.
+        void Run(bool on)
+        {
+            if (on == running) return;
+            running = on;
+            frameClock.Restart();
+            if (on) CompositionTarget.Rendering += Animate;
+            else CompositionTarget.Rendering -= Animate;
+        }
+
+        // Runs hundreds of times a second, so it only moves two balls and looks nothing up.
+        void Animate(object sender, EventArgs e)
+        {
+            // A real stopwatch, not the frame's own time: that one can repeat, the balls then stand
+            // still for a frame, and Windows drops to 64 frames a second thinking nothing moves.
+            double dt = Math.Min(frameClock.Elapsed.TotalSeconds, 0.1);
+            frameClock.Restart();
+            if (current == null) return;
+            phaseBefore += dt * 1.6;
+            phaseAfter += dt * 1.6 * speedShown;
+            PlaceBalls();
+        }
+
+        void PlaceBalls()
+        {
+            Place(areaBefore, ballBefore, moveBefore, ballsMove ? Math.Sin(phaseBefore) : 0);
+            Place(areaAfter, ballAfter, moveAfter, ballsMove ? Math.Sin(phaseAfter) : 0);
+        }
+
+        // Moves with a transform: no new layout, and positions between whole pixels stay smooth.
+        static void Place(Canvas area, Rectangle ball, TranslateTransform move, double at)
+        {
+            double room = Math.Max(0, (area.ActualWidth - 120) / 2);
+            move.X = area.ActualWidth / 2 + at * room - ball.Width / 2;
+            move.Y = area.ActualHeight / 2 + 14 - ball.Height / 2;
+        }
+    }
+}
