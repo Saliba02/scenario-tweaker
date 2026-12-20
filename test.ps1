@@ -18,8 +18,8 @@ $latin = [Text.Encoding]::GetEncoding(28591)
 $inv = [Globalization.CultureInfo]::InvariantCulture
 $change = New-Object ScenarioTweaker.Change
 $change.Size = 1.5; $change.Speed = 0.8
-$allowed = '^(Name|Description|(Main|Proj)BB(Height|Radius|HeadRadius|HeadOffset)|MaxSpeed|MaxCrouchSpeed|Acceleration|AirAcceleration|Gravity|JumpVelocity|AirJumpVelocity|JetpackThrust|JetpackMaxZVelocity)='
-$none = 0; $wrapped = 0; $compared = 0; $split = 0
+$allowed = '^(Name|Description|(Main|Proj)BB(Height|Radius|HeadRadius|HeadOffset)|MaxSpeed|MaxCrouchSpeed|MaxAirSpeed|StopSpeed|StopSpeedThreshold|(Crouching|Air)?Acceleration|BrakingDeceleration|Gravity|JumpVelocity(Min|Max)?|AirJumpVelocity|TerminalVelocity|Flight(Velocity|Accel)(Up|Down)|JetpackThrust|JetpackMaxZVelocity|MainVelocity|UpVelocity)='
+$none = 0; $wrapped = 0; $compared = 0; $split = 0; $bounces = 0; $dash = 0
 foreach ($item in $list) {
     $s = [ScenarioTweaker.Scenario]::Load($item.Path)
     $picked = [ScenarioTweaker.Target[]]@($s.Targets | Where-Object Selected)
@@ -39,10 +39,25 @@ foreach ($item in $list) {
     }
     if (-not $shared) { for ($i = 0; $i -lt $same.Count; $i++) {
         if ($same[$i] -cne $new[$i]) {
-            $compared++
+            $compared++; if ($new[$i] -match "^(MainVelocity|UpVelocity)=") { $dash++ }
             Assert-That ($new[$i] -match $allowed) "$($s.Name): unexpected change on line $($i + 1)"
         }
     } }
+    # Bounces: jump speed changes by 0.8 and gravity by 0.8 squared, so the height stays the same.
+    if (-not $shared) {
+        $text0 = $same -join "`n"; $text1 = $new -join "`n"
+        $c0 = [regex]::Matches($text0, '(?ms)^\[Character Profile\].*?(?=^\[|\z)'); $c1 = [regex]::Matches($text1, '(?ms)^\[Character Profile\].*?(?=^\[|\z)')
+        for ($i = 0; $i -lt $c0.Count; $i++) {
+            $get = { param($b, $k) $m = [regex]::Match($b, "(?m)^$k=(-?[\d.]+)"); if ($m.Success) { [double]::Parse($m.Groups[1].Value, $inv) } else { 0 } }
+            $name = [regex]::Match($c0[$i].Value, '(?m)^Name=([^\r\n]*)').Groups[1].Value.Trim()
+            $on = [bool]@($picked | Where-Object { $latin.GetString([Text.Encoding]::UTF8.GetBytes($_.Name)) -eq $name -or $_.Name -eq $name })
+            foreach ($k in 'JumpVelocity', 'JumpVelocityMin', 'JumpVelocityMax', 'FlightVelocityUp', 'Gravity') {
+                $f = 1; if ($on) { $f = 0.8; if ($k -eq 'Gravity') { $f = 0.64 } }
+                $bounces++
+                Assert-That ([Math]::Abs((& $get $c1[$i].Value $k) - (& $get $c0[$i].Value $k) * $f) -lt 0.001) "$($s.Name) / ${name}: $k"
+            }
+        }
+    }
     # Read the copy back and compare the numbers.
     $back = New-Object ScenarioTweaker.Scenario -ArgumentList (, $s.Build('X', $change, $picked))
     Assert-That ($back.Name -eq 'X') "$($s.Name): renamed"
@@ -78,7 +93,7 @@ foreach ($item in $list) {
         Assert-That ([Math]::Abs($b.Speed - $a.Speed * $v) -lt 0.001) "$($s.Name) / $($a.Name): speed"
     }
 }
-Write-Output "wrapped files: $wrapped, changed lines checked: $compared, scenarios with nothing ticked: $none, player and bots separated: $split"
+Write-Output "wrapped files: $wrapped, changed lines checked: $compared, scenarios with nothing ticked: $none, player and bots separated: $split, bounce and flight numbers checked: $bounces, dash speeds changed: $dash"
 
 # Saving: never overwrites, and bad names are refused.
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("st-" + [guid]::NewGuid())

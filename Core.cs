@@ -80,8 +80,11 @@ namespace ScenarioTweaker
         // Speeds and accelerations scale together. Scaling only the top speed would
         // do almost nothing to targets that turn before they reach it.
         static readonly string[] SpeedKeys = {
-            "MaxSpeed", "MaxCrouchSpeed", "Acceleration", "AirAcceleration", "Gravity",
-            "JumpVelocity", "AirJumpVelocity", "JetpackThrust", "JetpackMaxZVelocity" };
+            "MaxSpeed", "MaxCrouchSpeed", "MaxAirSpeed", "StopSpeed", "StopSpeedThreshold",
+            "Acceleration", "CrouchingAcceleration", "AirAcceleration", "BrakingDeceleration",
+            "JumpVelocity", "JumpVelocityMin", "JumpVelocityMax", "AirJumpVelocity", "TerminalVelocity",
+            "FlightVelocityUp", "FlightVelocityDown", "FlightAccelUp", "FlightAccelDown", "JetpackMaxZVelocity" };
+        static readonly string[] DashKeys = { "MainVelocity", "UpVelocity" };
 
         string text;
         public string Name { get; private set; }
@@ -230,6 +233,34 @@ namespace ScenarioTweaker
                 m.Groups[1].Value + "=" + Format(double.Parse(m.Groups[2].Value, Inv) * by));
         }
 
+        // Gravity grows with the square of the speed. Bounces then keep their height and
+        // just happen quicker, which is also how Voltaic's harder PGT versions are made.
+        static string Speed(string block, double by)
+        {
+            bool falls = Number(Value(block, "Gravity"), 0) > 0;
+            block = Scale(Scale(block, SpeedKeys, by), new[] { "Gravity" }, by * by);
+            return Scale(block, new[] { "JetpackThrust" }, falls ? by * by : by);
+        }
+
+        static IEnumerable<string> Abilities(string block)
+        {
+            return Value(block, "AbilityProfileNames").Split(';').Select(s => Regex.Replace(s.Trim(), @"\.ab\w+$", "")).Where(s => s.Length > 0);
+        }
+
+        // Dashes and leaps have their own speeds. One that the player or an unticked bot also uses stays as it is.
+        string Dashes(string result, List<Target> picked, double by)
+        {
+            if (by == 1) return result;
+            var starts = new HashSet<int>(picked.Where(t => !t.SharedWithPlayer).Select(t => t.Start));
+            var ours = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var others = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in Sections("Character Profile"))
+                (starts.Contains(m.Index) ? ours : others).UnionWith(Abilities(m.Value));
+            ours.ExceptWith(others);
+            return Regex.Replace(result, @"(?ms)^\[Movement Ability Profile\]\r?\n.*?(?=^\[|\z)", m =>
+                ours.Contains(Value(m.Value, "Name")) ? Scale(m.Value, DashKeys, by) : m.Value);
+        }
+
         static string Format(double d) { return Math.Round(d, 5).ToString("0.0####", Inv); }
 
         // Returns the bytes of the new copy. The loaded scenario itself never changes.
@@ -238,9 +269,10 @@ namespace ScenarioTweaker
             string result = text;
             var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             // Last one first, so earlier positions stay correct.
-            foreach (Target t in targets.OrderByDescending(x => x.Start))
+            List<Target> picked = targets.ToList();
+            foreach (Target t in picked.OrderByDescending(x => x.Start))
             {
-                string block = Scale(Scale(text.Substring(t.Start, t.Length), SizeKeys, change.Size), SpeedKeys, change.Speed);
+                string block = Speed(Scale(text.Substring(t.Start, t.Length), SizeKeys, change.Size), change.Speed);
                 string original = text.Substring(t.Start, t.Length);
                 block = ChangeHealth(block, t, change);
                 if (t.SharedWithPlayer && block != original)
@@ -256,6 +288,7 @@ namespace ScenarioTweaker
             if (moved.Count > 0)
                 result = Regex.Replace(result, BotSection, s => Regex.Replace(s.Value, @"(?m)^CharacterProfile=([^\r\n]*)", m =>
                     moved.ContainsKey(m.Groups[1].Value.Trim()) ? "CharacterProfile=" + moved[m.Groups[1].Value.Trim()] : m.Value));
+            result = Dashes(result, picked, change.Speed);
             string head = Head(text), body = result.Substring(head.Length);
             string credit = " (Edited copy of \"" + Value(head, "Name") + "\"" +
                 (Value(head, "AuthorsTag").Length > 0 ? " by " + Value(head, "AuthorsTag") : "") + ", made with Scenario Tweaker)";
