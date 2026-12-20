@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -29,6 +30,54 @@ namespace ScenarioTweaker
         }
     }
 
+    // A row of values to tick, plus a box for any other value.
+    class ChipRow
+    {
+        readonly WrapPanel panel;
+        readonly TextBox other;
+        readonly double min, max;
+
+        public ChipRow(WrapPanel panel, TextBox other, string unit, double min, double max, Action changed, params double[] values)
+        {
+            this.panel = panel; this.other = other; this.min = min; this.max = max;
+            foreach (double v in values)
+            {
+                var chip = new ToggleButton { Content = v.ToString(CultureInfo.InvariantCulture) + unit, Tag = v };
+                chip.Click += (s, e) => changed();
+                panel.Children.Add(chip);
+            }
+            other.TextChanged += (s, e) => changed();
+        }
+
+        public bool Enabled { set { panel.IsEnabled = other.IsEnabled = value; panel.Opacity = value ? 1 : 0.3; } get { return panel.IsEnabled; } }
+
+        public bool Wrong { get { double v; return Enabled && other.Text.Trim().Length > 0 && !Typed(out v); } }
+
+        bool Typed(out double v)
+        {
+            return double.TryParse(other.Text.Trim().TrimEnd('%').Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out v) && v >= min && v <= max;
+        }
+
+        // Everything ticked or typed, lowest first.
+        public List<double> Values()
+        {
+            if (!Enabled) return new List<double>();
+            var all = panel.Children.OfType<ToggleButton>().Where(c => c.IsChecked == true).Select(c => (double)c.Tag).ToList();
+            double v;
+            if (Typed(out v)) all.Add(v);
+            return all.Distinct().OrderBy(x => x).ToList();
+        }
+
+        public void Clear()
+        {
+            foreach (ToggleButton c in panel.Children.OfType<ToggleButton>()) c.IsChecked = false;
+            other.Text = "";
+        }
+    }
+
+    // One copy that will be made.
+    class Plan { public string Name; public Change Change; }
+
     public class MainView
     {
         public Window Window { get; private set; }
@@ -37,9 +86,15 @@ namespace ScenarioTweaker
         Scenario current;
         List<ScenarioInfo> found = new List<ScenarioInfo>();
         int foundTotal, searchNumber, openNumber;
+        const int MostCopies = 60;
+        ChipRow health, regen;
         bool nameIsMine, busy;
-        double phaseBefore, phaseAfter;
-        TimeSpan lastFrame;
+        double phaseBefore, phaseAfter, speedShown = 1;
+        bool running, ballsMove;
+        Canvas areaBefore, areaAfter;
+        Rectangle ballBefore, ballAfter;
+        readonly TranslateTransform moveBefore = new TranslateTransform(), moveAfter = new TranslateTransform();
+        readonly System.Diagnostics.Stopwatch frameClock = new System.Diagnostics.Stopwatch();
 
         TextBox search, sizeBox, speedBox, copyName;
         ListBox list;
@@ -64,8 +119,10 @@ namespace ScenarioTweaker
             list.SelectionChanged += (s, e) => { if (list.SelectedItem != null) Choose((ScenarioInfo)list.SelectedItem); };
             Connect(sizeSlider, sizeBox);
             Connect(speedSlider, speedBox);
+            health = new ChipRow(Get<WrapPanel>("HealthChips"), Get<TextBox>("HealthOther"), "%", 1, 10000, Update, 20, 50, 80, 90, 110, 130, 150, 200, 300);
+            regen = new ChipRow(Get<WrapPanel>("RegenChips"), Get<TextBox>("RegenOther"), "%", 0, 100000, Update, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100);
             copyName.TextChanged += (s, e) => { if (!busy) { nameIsMine = copyName.Text.Trim().Length > 0; Update(); } };
-            Get<Button>("Reset").Click += (s, e) => { SetPercent(sizeBox, 100); SetPercent(speedBox, 100); };
+            Get<Button>("Reset").Click += (s, e) => { SetPercent(sizeBox, 100); SetPercent(speedBox, 100); health.Clear(); regen.Clear(); Update(); };
             Get<Button>("Refresh").Click += (s, e) => { if (IsOnline) SearchOnline(found.Count > 0); else LoadList(); };
             Get<Button>("PickFolder").Click += (s, e) => PickFolder();
             Get<ItemsControl>("TargetsList").AddHandler(CheckBox.ClickEvent, new RoutedEventHandler((s, e) => Update()));
@@ -73,7 +130,14 @@ namespace ScenarioTweaker
             Window.Loaded += (s, e) => LoadList();
             Window.SourceInitialized += (s, e) => Look.DarkTitleBar(Window);
             Get<Image>("Art").Source = Look.DottedBall(930);
-            CompositionTarget.Rendering += Animate;
+            areaBefore = Get<Canvas>("Before"); areaAfter = Get<Canvas>("After");
+            ballBefore = Get<Rectangle>("BallBefore"); ballAfter = Get<Rectangle>("BallAfter");
+            ballBefore.RenderTransform = moveBefore; ballAfter.RenderTransform = moveAfter;
+            areaBefore.SizeChanged += (s, e) => PlaceBalls();
+            areaAfter.SizeChanged += (s, e) => PlaceBalls();
+            Window.Activated += (s, e) => Run(true);
+            Window.Deactivated += (s, e) => Run(false);
+            Window.Closed += (s, e) => Run(false);
         }
 
         // ---- The list ----
@@ -249,7 +313,28 @@ namespace ScenarioTweaker
 
         List<Target> Picked() { return current.Targets.Where(t => t.Selected).ToList(); }
 
-        // What the person is asking for right now. Returns null if a box has no usable number.
+        // Every copy the person is asking for: each ticked health with each ticked regen.
+        // Returns null if a box has no usable number.
+        List<Change> AllWanted()
+        {
+            Change b = Wanted();
+            if (b == null || health.Wrong || regen.Wrong) return null;
+            var all = from h in OrKeep(health.Values().Select(v => v / 100), 1)
+                      from r in OrKeep(regen.Values().Select(v => v / 100), -1)
+                      select new Change { Size = b.Size, Speed = b.Speed, Health = h, Regen = r };
+            return all.Where(c => !c.IsNothing).ToList();
+        }
+
+        static IEnumerable<double> OrKeep(IEnumerable<double> values, double keep) { return values.DefaultIfEmpty(keep); }
+
+        // Names the copies. One copy gets exactly the name in the box; several get their own ending each.
+        List<Plan> Plans(List<Change> changes)
+        {
+            string name = copyName.Text.Trim();
+            return changes.Select(c => new Plan { Change = c, Name = changes.Count == 1 ? name : (name + Scenario.Ending(c)).Trim() }).ToList();
+        }
+
+        // The size and speed being asked for, shared by every copy.
         Change Wanted()
         {
             double size, speed;
@@ -263,26 +348,61 @@ namespace ScenarioTweaker
             List<Target> picked = Picked();
             bool moves = picked.Any(t => t.Speed > 0);
             speedSlider.IsEnabled = speedBox.IsEnabled = moves;
+            bool heals = current.CanKill && picked.Any(t => t.Regen >= 0);
+            health.Enabled = current.CanKill;
+            regen.Enabled = heals;
             Get<TextBlock>("TargetsTitle").Text = "Targets to change (" + picked.Count + " of " + current.Targets.Count + ")";
-            Get<TextBlock>("Note").Text = picked.Count > 0 && !moves
-                ? "These targets don't move by themselves, so there's no speed to change."
-                : "The timer always stays the same as the original.";
+            var notes = new List<string>();
+            if (picked.Count > 0 && !moves) notes.Add("These targets don't move by themselves.");
+            if (!current.CanKill) notes.Add("These targets can't be killed, so HP and Regen are off.");
+            else if (!heals && picked.Count > 0) notes.Add("These targets lose health by themselves, so Regen is off.");
+            Get<TextBlock>("Note").Text = notes.Count > 0 ? string.Join(" ", notes) : "The timer always stays the same as the original.";
 
-            Change change = Wanted();
+            List<Change> changes = AllWanted();
+            Change change = changes == null ? null : changes.FirstOrDefault() ?? new Change();
+            bool several = changes != null && changes.Count > 1;
             if (change != null && !nameIsMine)
             {
                 busy = true;
-                copyName.Text = current.SuggestName(change);
+                copyName.Text = current.SuggestName(several ? new Change { Size = change.Size, Speed = change.Speed } : change);
                 busy = false;
             }
+            List<Plan> plans = changes == null ? new List<Plan>() : Plans(changes);
+            List<Plan> fresh = Fresh(plans);
+            Get<TextBlock>("NameLabel").Text = several ? "Start of each name" : "Name of your copy";
+            Get<TextBlock>("AfterLabel").Text = several ? "Your copies (first of " + changes.Count + ")" : "Your copy";
+            create.Content = several ? "Create " + Math.Max(fresh.Count, 1) + (fresh.Count > 1 ? " copies" : " copy") : "Create copy";
             string problem =
-                change == null ? "Type a percentage from 1 to 1000." :
+                change == null ? Wrong() :
                 picked.Count == 0 ? "Tick at least one target to change." :
-                change.IsNothing ? "Move a slider to change something." :
-                library.NameProblem(copyName.Text.Trim(), all);
+                change.IsNothing ? "Move a slider or tick a value to change something." :
+                changes.Count > MostCopies ? "That would make " + changes.Count + " copies. The most at once is " + MostCopies + ", so untick a few." :
+                fresh.Count == 0 && several ? "You already have all of these copies." :
+                library.NameProblem((fresh.FirstOrDefault() ?? plans[0]).Name, all);
             create.IsEnabled = problem == null;
-            Say(problem ?? "Your original stays exactly as it is.", false);
+            Say(problem ?? (several ? Names(fresh, plans.Count - fresh.Count) : "Your original stays exactly as it is."), false);
             DrawBalls(picked, change);
+        }
+
+        string Wrong()
+        {
+            return health.Wrong ? "Type an HP percentage from 1 to 10000." :
+                regen.Wrong ? "Type a Regen percentage from 0 to 100000." :
+                "Type a percentage from 1 to 1000.";
+        }
+
+        // Leaves out copies that already exist.
+        List<Plan> Fresh(List<Plan> plans)
+        {
+            var taken = new HashSet<string>(all.Select(s => s.Name), StringComparer.OrdinalIgnoreCase);
+            return plans.Where(p => !taken.Contains(p.Name)).ToList();
+        }
+
+        static string Names(List<Plan> plans, int skipped)
+        {
+            string s = string.Join(", ", plans.Take(3).Select(p => "\"" + p.Name + "\""));
+            if (plans.Count > 3) s += " and " + (plans.Count - 3) + " more";
+            return s + "." + (skipped > 0 ? " Skipping " + skipped + " you already have." : "");
         }
 
         void Say(string text, bool good)
@@ -294,18 +414,27 @@ namespace ScenarioTweaker
 
         void Create()
         {
-            string name = copyName.Text.Trim();
-            try
+            List<Plan> todo = Fresh(Plans(AllWanted()));
+            int made = 0;
+            string trouble = null;
+            foreach (Plan p in todo)
             {
-                string path = library.Save(name, current.Build(name, Wanted(), Picked()));
-                all.Add(new ScenarioInfo { Path = path, Name = name, Author = current.Author, IsMine = true });
-                all = all.OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-                if (!IsOnline) Filter();
-                create.IsEnabled = false;
-                Say("Done! In KovaaK's, search for \"" + name + "\".", true);
+                trouble = library.NameProblem(p.Name, all);
+                if (trouble != null) break;
+                try
+                {
+                    string path = library.Save(p.Name, current.Build(p.Name, p.Change, Picked()));
+                    all.Add(new ScenarioInfo { Path = path, Name = p.Name, Author = current.Author, IsMine = true });
+                    made++;
+                }
+                catch (UnauthorizedAccessException) { trouble = "Windows didn't let the app save into the KovaaK's folder."; break; }
+                catch (IOException e) { trouble = e.Message; break; }
             }
-            catch (UnauthorizedAccessException) { Say("Windows didn't let the app save into the KovaaK's folder. Nothing was saved.", false); }
-            catch (IOException e) { Say("The copy couldn't be saved. " + e.Message, false); }
+            all = all.OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            if (!IsOnline) Filter();
+            create.IsEnabled = trouble != null;
+            if (trouble != null) Say((made > 0 ? "Made " + made + " of " + todo.Count + ", then stopped. " : "Nothing was saved. ") + trouble, false);
+            else Say(made == 1 ? "Done! In KovaaK's, search for \"" + todo[0].Name + "\"." : "Done! Made " + made + " copies. In KovaaK's, search for \"" + copyName.Text.Trim() + "\".", true);
         }
 
         // ---- The preview ----
@@ -316,16 +445,29 @@ namespace ScenarioTweaker
             if (t == null) return;
             double w = Math.Max(t.Radius * 2, 1), h = t.Shape == "Spheroid" ? w : Math.Max(t.Height, w);
             double fit = 46 / Math.Max(w, h), size = change == null ? 1 : change.Size;
-            Shape(Get<Rectangle>("BallBefore"), w * fit, h * fit);
-            Shape(Get<Rectangle>("BallAfter"), w * fit * size, h * fit * size);
+            Shape(ballBefore, w * fit, h * fit);
+            Shape(ballAfter, w * fit * size, h * fit * size);
             Get<TextBlock>("BeforeInfo").Text = Describe(t, new Change());
             Get<TextBlock>("AfterInfo").Text = Describe(t, change ?? new Change());
+            speedShown = change == null ? 1 : change.Speed;
+            ballsMove = speedSlider.IsEnabled && SystemParameters.ClientAreaAnimation;
+            PlaceBalls();
         }
 
-        static string Describe(Target t, Change c)
+        string Describe(Target t, Change c)
         {
-            string size = "Size " + (t.Radius * 2 * c.Size).ToString("0.#", CultureInfo.InvariantCulture);
-            return t.Speed > 0 ? size + "  ·  Speed " + (t.Speed * c.Speed).ToString("0.#", CultureInfo.InvariantCulture) : size;
+            Func<double, string, string> n = (v, f) => v.ToString(f, CultureInfo.InvariantCulture);
+            var parts = new List<string> { "Size " + n(t.Radius * 2 * c.Size, "0.#") };
+            if (t.Speed > 0) parts.Add("Speed " + n(t.Speed * c.Speed, "0.#"));
+            if (current.CanKill && t.Health > 0)
+            {
+                double health = t.Health * c.Health;
+                int hits = current.HitsFor(health);
+                if (hits > 0) parts.Add(hits == 1 || !current.HoldToFire ? hits + (current.HoldToFire ? " hit" : " click") + (hits == 1 ? "" : "s") + " to kill" : "Kill in " + n(current.KillTime(health), "0.00") + " s");
+            }
+            double heal = c.Regen >= 0 && t.Regen >= 0 ? c.Regen : t.Health > 0 ? t.Regen / (t.Health * c.Health) : 0;
+            if (current.CanKill && heal > 0) parts.Add("Heals " + n(heal * 100, "0.#") + "% a second");
+            return string.Join("  ·  ", parts);
         }
 
         static void Shape(Rectangle r, double w, double h)
@@ -334,25 +476,42 @@ namespace ScenarioTweaker
             r.RadiusX = r.RadiusY = r.Width / 2;
         }
 
-        void Animate(object sender, EventArgs e)
+        // Follows the screen's own refresh rate, and only while this window is the active one,
+        // so it never takes power away from KovaaK's.
+        void Run(bool on)
         {
-            TimeSpan now = ((RenderingEventArgs)e).RenderingTime;
-            double dt = Math.Min((now - lastFrame).TotalSeconds, 0.1);
-            lastFrame = now;
-            if (current == null || Window.WindowState == WindowState.Minimized) return;
-            Change c = Wanted();
-            bool moves = speedSlider.IsEnabled && SystemParameters.ClientAreaAnimation;
-            phaseBefore += dt * 1.6;
-            phaseAfter += dt * 1.6 * (c == null ? 1 : c.Speed);
-            Place(Get<Canvas>("Before"), Get<Rectangle>("BallBefore"), moves ? Math.Sin(phaseBefore) : 0);
-            Place(Get<Canvas>("After"), Get<Rectangle>("BallAfter"), moves ? Math.Sin(phaseAfter) : 0);
+            if (on == running) return;
+            running = on;
+            frameClock.Restart();
+            if (on) CompositionTarget.Rendering += Animate;
+            else CompositionTarget.Rendering -= Animate;
         }
 
-        static void Place(Canvas area, Rectangle ball, double at)
+        // Runs hundreds of times a second, so it only moves two balls and looks nothing up.
+        void Animate(object sender, EventArgs e)
+        {
+            // A real stopwatch, not the frame's own time: that one can repeat, the balls then stand
+            // still for a frame, and Windows drops to 64 frames a second thinking nothing moves.
+            double dt = Math.Min(frameClock.Elapsed.TotalSeconds, 0.1);
+            frameClock.Restart();
+            if (current == null) return;
+            phaseBefore += dt * 1.6;
+            phaseAfter += dt * 1.6 * speedShown;
+            PlaceBalls();
+        }
+
+        void PlaceBalls()
+        {
+            Place(areaBefore, ballBefore, moveBefore, ballsMove ? Math.Sin(phaseBefore) : 0);
+            Place(areaAfter, ballAfter, moveAfter, ballsMove ? Math.Sin(phaseAfter) : 0);
+        }
+
+        // Moves with a transform: no new layout, and positions between whole pixels stay smooth.
+        static void Place(Canvas area, Rectangle ball, TranslateTransform move, double at)
         {
             double room = Math.Max(0, (area.ActualWidth - 120) / 2);
-            Canvas.SetLeft(ball, area.ActualWidth / 2 + at * room - ball.Width / 2);
-            Canvas.SetTop(ball, area.ActualHeight / 2 + 14 - ball.Height / 2);
+            move.X = area.ActualWidth / 2 + at * room - ball.Width / 2;
+            move.Y = area.ActualHeight / 2 + 14 - ball.Height / 2;
         }
     }
 }

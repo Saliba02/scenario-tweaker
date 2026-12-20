@@ -61,6 +61,16 @@ foreach ($item in $list) {
         continue
     }
     Assert-That ($back.Targets.Count -eq $s.Targets.Count) "$($s.Name): same characters"
+    # HP and regen, on their own copy.
+    $c = New-Object ScenarioTweaker.Change; $c.Health = 1.3; $c.Regen = 0.5;
+    $hb = New-Object ScenarioTweaker.Scenario -ArgumentList (, $s.Build('X', $c, $picked))
+    Assert-That ($hb.Damage -eq $s.Damage) "$($s.Name): weapon unchanged"
+    for ($i = 0; $i -lt $s.Targets.Count; $i++) {
+        $a = $s.Targets[$i]; $b = $hb.Targets[$i]
+        $hp = $a.Health; $rg = $a.Regen
+        if ($a.Selected) { $hp = $a.Health * 1.3; if ($a.Regen -ge 0) { $rg = $hp * 0.5 } }
+        Assert-That ([Math]::Abs($b.Health - $hp) -lt 0.001 -and [Math]::Abs($b.Regen - $rg) -lt 0.001) "$($s.Name) / $($a.Name): health $($b.Health) regen $($b.Regen)"
+    }
     for ($i = 0; $i -lt $s.Targets.Count; $i++) {
         $a = $s.Targets[$i]; $b = $back.Targets[$i]
         $k = 1; $v = 1; if ($a.Selected) { $k = 1.5; $v = 0.8 }

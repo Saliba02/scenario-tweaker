@@ -40,6 +40,8 @@ namespace ScenarioTweaker
         public double Height { get; set; }
         public double Radius { get; set; }
         public double Speed { get; set; }
+        public double Health { get; set; }
+        public double Regen { get; set; }       // health per second; below zero means it drains by itself
         // True when the player uses this same character too.
         public bool SharedWithPlayer;
         public bool Selected { get; set; }
@@ -55,8 +57,9 @@ namespace ScenarioTweaker
 
     public class Change
     {
-        public double Size = 1, Speed = 1;
-        public bool IsNothing { get { return Size == 1 && Speed == 1; } }
+        public double Size = 1, Speed = 1, Health = 1;
+        public double Regen = -1;   // share of full health healed each second; below zero leaves it alone
+        public bool IsNothing { get { return Size == 1 && Speed == 1 && Health == 1 && Regen < 0; } }
     }
 
     public class Scenario
@@ -84,6 +87,12 @@ namespace ScenarioTweaker
         public string Name { get; private set; }
         public string Author { get; private set; }
         public List<Target> Targets { get; private set; }
+        public bool CanKill { get; private set; }
+
+        // The player's main weapon. Damage is 0 when the scenario doesn't say.
+        public double Damage { get; private set; }
+        public double ShotGap { get; private set; }     // seconds between shots
+        public bool HoldToFire { get; private set; }
         public bool WasWrapped { get; private set; }
 
         public static Scenario Load(string path) { return new Scenario(File.ReadAllBytes(path)); }
@@ -98,6 +107,8 @@ namespace ScenarioTweaker
             Author = Readable(Value(head, "AuthorsTag"));
             if (Name.Length == 0) throw new InvalidDataException("This file has no scenario name in it.");
             Targets = FindTargets(head);
+            CanKill = !string.Equals(Value(head, "InvincibleBots"), "true", StringComparison.OrdinalIgnoreCase);
+            ReadWeapon(head);
         }
 
         // Some newer files hold the same text inside a wrapper: a 4-byte mark, a
@@ -137,6 +148,47 @@ namespace ScenarioTweaker
             catch (DecoderFallbackException) { return Encoding.GetEncoding(1252).GetString(b); }
         }
 
+        void ReadWeapon(string head)
+        {
+            string player = Value(head, "PlayerCharacters").Split(';')[0].Trim();
+            string body = Sections("Character Profile").Cast<Match>().Select(m => m.Value).FirstOrDefault(b => Same(Value(b, "Name"), player)) ?? "";
+            string gun = Value(body, "WeaponProfileNames").Split(';').Select(s => s.Trim()).FirstOrDefault(s => s.Length > 0) ?? "";
+            string weapon = Sections("Weapon Profile").Cast<Match>().Select(m => m.Value).FirstOrDefault(b => Same(Value(b, "Name"), gun)) ?? "";
+            Damage = Math.Max(0, Number(Value(weapon, "DamagePerShot"), 0) * Math.Max(1, Number(Value(weapon, "ShotsPerClick"), 1)));
+            ShotGap = Number(Value(weapon, "TimeBetweenShots"), 0);
+            HoldToFire = Same(Value(weapon, "Category"), "FullyAuto");
+        }
+
+        static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+
+        // How many hits a target with this much health takes. 0 means unknown.
+        public int HitsFor(double health)
+        {
+            return Damage <= 0 ? 0 : (int)Math.Min(int.MaxValue, Math.Max(1, Math.Ceiling(health / Damage - 0.0001)));
+        }
+
+        // Seconds of perfect aim needed. The first shot is instant, so it adds no time.
+        public double KillTime(double health) { return (HitsFor(health) - 1) * ShotGap; }
+
+        // Replaces a setting, or adds it under MaxHealth when an older file doesn't have it.
+        static string Set(string block, string key, double value)
+        {
+            string line = key + "=" + Format(value);
+            var there = new Regex(@"(?m)^" + key + @"=[^\r\n]*");
+            if (there.IsMatch(block)) return there.Replace(block, m => line, 1);
+            return new Regex(@"(?m)^MaxHealth=[^\r\n]*(\r?\n)").Replace(block, m => m.Value + line + m.Groups[1].Value, 1);
+        }
+
+        string ChangeHealth(string block, Target t, Change c)
+        {
+            if (c.Health != 1) block = Set(block, "MaxHealth", t.Health * c.Health);
+            if (c.Regen < 0 || t.Regen < 0) return block;       // never touch targets that drain by themselves
+            block = Set(block, "HealthRegenPerSec", t.Health * c.Health * c.Regen);
+            // Targets that didn't heal before start healing only once you stop hitting them.
+            if (t.Regen == 0) block = Set(block, "HealthRegenDelay", Math.Max(0.03, ShotGap + 0.02));
+            return block;
+        }
+
         List<Target> FindTargets(string head)
         {
             var player = new HashSet<string>(Value(head, "PlayerCharacters").Split(';').Select(s => s.Trim()), StringComparer.OrdinalIgnoreCase);
@@ -154,7 +206,9 @@ namespace ScenarioTweaker
                     Shape = Value(m.Value, "MainBBType"),
                     Height = Number(Value(m.Value, "MainBBHeight"), 0),
                     Radius = Number(Value(m.Value, "MainBBRadius"), 0),
-                    Speed = Number(Value(m.Value, "MaxSpeed"), 0) };
+                    Speed = Number(Value(m.Value, "MaxSpeed"), 0),
+                    Health = Number(Value(m.Value, "MaxHealth"), 0),
+                    Regen = Number(Value(m.Value, "HealthRegenPerSec"), 0) };
                 // Tiny characters are invisible helpers that launch the real targets.
                 t.Selected = isBot && t.Radius > 1;
                 found.Add(t);
@@ -188,6 +242,7 @@ namespace ScenarioTweaker
             {
                 string block = Scale(Scale(text.Substring(t.Start, t.Length), SizeKeys, change.Size), SpeedKeys, change.Speed);
                 string original = text.Substring(t.Start, t.Length);
+                block = ChangeHealth(block, t, change);
                 if (t.SharedWithPlayer && block != original)
                 {
                     // Give the bots their own character, so the player stays the same.
@@ -215,8 +270,19 @@ namespace ScenarioTweaker
             if (c.Size != 1) parts.Add(Percent(c.Size) + (c.Size > 1 ? " Bigger" : " Smaller"));
             if (c.Speed != 1) parts.Add(Percent(c.Speed) + (c.Speed > 1 ? " Faster" : " Slower"));
             string clean = Regex.Replace(Name, @"[^\x20-\x7E]|[<>:""/\\|?*]", "");
-            return (Regex.Replace(clean, " {2,}", " ").Trim() + " " + string.Join(" ", parts)).Trim();
+            return Regex.Replace(clean + " " + string.Join(" ", parts) + Ending(c), " {2,}", " ").Trim();
         }
+
+        // The part of the name that tells variants apart, such as " 130% HP 50% Regen".
+        public static string Ending(Change c)
+        {
+            string s = "";
+            if (c.Health != 1) s += " " + Short(c.Health * 100) + "% HP";
+            if (c.Regen >= 0) s += " " + Short(c.Regen * 100) + "% Regen";
+            return s;
+        }
+
+        static string Short(double d) { return Math.Round(d, 1).ToString("0.#", Inv); }
 
         static string Percent(double d) { return Math.Round(Math.Abs(d - 1) * 100, 1).ToString("0.#", Inv) + "%"; }
     }

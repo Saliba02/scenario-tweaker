@@ -58,6 +58,26 @@ Save-Shot '4-many'
 $w.Width = 860; $w.Height = 640; Wait-Ui 300; Save-Shot '5-small'
 $w.FindName('Search').Text = '1wall6targets TE'; Wait-Ui 200; $list.SelectedIndex = 0; Wait-Ui 300
 Save-Shot '6-static'
+# HP and regen: tick values, get one copy per combination.
+Press ($w.FindName("Reset")); $w.Width = 1120; $w.Height = 860
+function Open-Local($n) { $w.FindName("Search").Text = $n; Wait-Ui 200; $list.SelectedItem = @($list.Items | Where-Object Name -eq $n)[0]; Wait-Ui 300 }
+function Tick($row, $text) { $c = @($w.FindName($row).Children | Where-Object Content -eq $text)[0]; $c.IsChecked = -not $c.IsChecked; Press $c; Wait-Ui 100 }
+$name.Text = ""; Open-Local "tamTargetSwitch Smooth Easy"
+Tick "HealthChips" "200%"; Assert-That ($name.Text -eq "tamTargetSwitch Smooth Easy 200% HP") "one tick: $($name.Text)"
+Write-Output ("from: " + $w.FindName("BeforeInfo").Text.Replace("`n", " | ")); Write-Output ("to:   " + $w.FindName("AfterInfo").Text.Replace("`n", " | "))
+Tick "HealthChips" "50%"; Tick "RegenChips" "50%"; Tick "RegenChips" "80%"; Tick "RegenChips" "100%"; Save-Shot "11-variants"
+Assert-That ($create.Content -eq "Create 6 copies" -and $name.Text -eq "tamTargetSwitch Smooth Easy") "2 x 3 ticks: $($create.Content)"
+Press $create; Wait-Ui 300; Write-Output "status: $($status.Text)"
+$made = @(Get-ChildItem $lib.ScenarioFolder -Filter "tamTargetSwitch Smooth Easy*" | ForEach-Object BaseName); Assert-That ($made.Count -eq 6) ($made -join "; ")
+$t = [IO.File]::ReadAllText((Join-Path $lib.ScenarioFolder "tamTargetSwitch Smooth Easy 200% HP 50% Regen.sce"))
+Assert-That ($t -match "(?m)^MaxHealth=100\.0" -and $t -match "(?m)^HealthRegenPerSec=50\.0" -and $t -match "(?m)^Timelimit=45\.599998") "HP and regen were saved, timer unchanged"
+$w.FindName("RegenOther").Text = "25"; Wait-Ui 100; Assert-That ($create.Content -eq "Create 2 copies") "typed value adds only new copies: $($status.Text)"
+$w.FindName("RegenOther").Text = "abc"; Wait-Ui 100; Assert-That (-not $create.IsEnabled) "bad regen: $($status.Text)"
+Press ($w.FindName("Reset")); Wait-Ui 100; Assert-That ($create.Content -eq "Create copy" -and -not $create.IsEnabled) "reset clears the ticks"
+foreach ($v in "20%","50%","80%","90%","110%","130%","150%") { Tick "HealthChips" $v }; foreach ($v in "10%","20%","30%","40%","50%","60%","70%","80%","90%") { Tick "RegenChips" $v }
+Assert-That (-not $create.IsEnabled) "too many: $($status.Text)"; Press ($w.FindName("Reset"))
+Open-Local "Whisphere"; Assert-That (-not $w.FindName("HealthChips").IsEnabled) "invincible: $($w.FindName("Note").Text)"; Save-Shot "13-immortal"
+$w.Width = 1100; $w.Height = 760; Open-Local "1w3ts reload"; Tick "HealthChips" "200%"; Save-Shot "12-small"; Tick "HealthChips" "200%"
 # Online: the practice folder has no Smoothsphere Viscose Easier, so the app must ask Steam for it.
 # (It is already on this PC, so Steam downloads nothing new.)
 function Wait-For($test, $s) { $c = [Diagnostics.Stopwatch]::StartNew(); while (-not (& $test) -and $c.Elapsed.TotalSeconds -lt $s) { Wait-Ui 100 } }
