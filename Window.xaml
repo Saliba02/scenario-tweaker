@@ -229,6 +229,7 @@
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,12">
           <RadioButton x:Name="Local" Content="On this PC" IsChecked="True"/>
           <RadioButton x:Name="Online" Content="Online"/>
+          <RadioButton x:Name="MyTweaks" Content="My tweaks"/>
         </StackPanel>
         <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
           <TextBox x:Name="Search" AutomationProperties.Name="Search scenarios"/>

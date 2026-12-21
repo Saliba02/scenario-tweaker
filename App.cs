@@ -143,6 +143,7 @@ namespace ScenarioTweaker
             madeByTweaker.Unchecked += (s, e) => { if (!IsOnline) Filter(); };
             Get<RadioButton>("Local").Checked += (s, e) => SwitchTab();
             Get<RadioButton>("Online").Checked += (s, e) => SwitchTab();
+            Get<RadioButton>("MyTweaks").Checked += (s, e) => SwitchTab();
             list.SelectionChanged += (s, e) => SelectionChanged();
             delete = Get<Button>("Delete");
             delete.Click += (s, e) => AskDelete();
@@ -197,7 +198,13 @@ namespace ScenarioTweaker
             var items = await Task.Run(() => library.List());
             if (mine != loadNumber) return;
             all = items;
-            if (!IsOnline) Filter();
+            if (!IsOnline) ShowLocalList();
+        }
+
+        void ShowLocalList()
+        {
+            Filter();
+            if (library == null) { AskForFolder(); return; }
             if (current != null) return;
             if (all.Count == 0) Message("No scenarios found", "Download a scenario in KovaaK's, then press Refresh.", false);
             else Message("Pick a scenario", "Choose one on the left, then make its targets bigger, smaller, faster or slower.", false);
@@ -212,9 +219,10 @@ namespace ScenarioTweaker
             upload.Visibility = uploadThis.Visibility = Visibility.Collapsed;
             list.ItemsSource = null; // clear the selection before changing its mode
             list.SelectionMode = IsOnline ? SelectionMode.Single : SelectionMode.Extended;
-            madeByTweaker.Visibility = delete.Visibility = IsOnline ? Visibility.Collapsed : Visibility.Visible;
+            madeByTweaker.Visibility = Get<RadioButton>("Local").IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            delete.Visibility = IsOnline ? Visibility.Collapsed : Visibility.Visible;
             Get<ScrollViewer>("DeleteReport").Visibility = Visibility.Collapsed;
-            if (IsOnline) SearchOnline(false); else Filter();
+            if (IsOnline) SearchOnline(false); else ShowLocalList();
         }
 
         void SelectionChanged()
@@ -278,18 +286,25 @@ namespace ScenarioTweaker
 
         void Filter()
         {
-            ShowHint("Search your scenarios");
+            bool tweaks = Get<RadioButton>("MyTweaks").IsChecked == true;
+            ShowHint(tweaks ? "Search your tweaks" : "Search your scenarios");
             Get<Button>("Refresh").Content = "Refresh";
             Get<Button>("Refresh").IsEnabled = true;
             string[] words = search.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             var chosen = list.SelectedItems.Count == 1 ? list.SelectedItem as ScenarioInfo : null;
             // WPF can retain just one member of a filtered batch and open it as a new selection.
             if (list.SelectedItems.Count > 1) list.UnselectAll();
-            var shown = all.Where(x => (madeByTweaker.IsChecked != true || x.MadeByTweaker) &&
-                words.All(w => (x.Name + " " + x.Author).IndexOf(w, StringComparison.CurrentCultureIgnoreCase) >= 0)).ToList();
+            var source = tweaks ? all.Where(x => x.IsMine && x.MadeByTweaker && x.OnlineId == 0).ToList() : all;
+            bool copiesOnly = !tweaks && madeByTweaker.IsChecked == true;
+            var matches = source.Where(x => (!copiesOnly || x.MadeByTweaker) &&
+                words.All(w => (x.Name + " " + x.Author).IndexOf(w, StringComparison.CurrentCultureIgnoreCase) >= 0));
+            if (tweaks) matches = matches.OrderByDescending(x => x.ModifiedUtc)
+                .ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase);
+            var shown = matches.ToList();
             list.ItemsSource = shown;
             if (chosen != null) list.SelectedItem = shown.FirstOrDefault(x => x.Path == chosen.Path);
-            Get<TextBlock>("Count").Text = shown.Count == all.Count ? all.Count + " scenarios" : shown.Count + " of " + all.Count + " scenarios";
+            string unit = tweaks ? (source.Count == 1 ? " tweak" : " tweaks") : " scenarios";
+            Get<TextBlock>("Count").Text = (shown.Count == source.Count ? "" : shown.Count + " of ") + source.Count + unit;
         }
 
         void AskDelete()

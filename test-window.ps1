@@ -133,6 +133,11 @@ function Press-Escape {
     $w.RaiseEvent($key)
 }
 Assert-That ($list.Items.Count -gt 300) "list is filled ($($list.Items.Count))"
+$local = $w.FindName('Local'); $tweaks = $w.FindName('MyTweaks'); $search = $w.FindName('Search')
+$hint = $w.FindName('SearchHint'); $count = $w.FindName('Count'); $refresh = $w.FindName('Refresh')
+$tweaks.IsChecked = $true
+Assert-That ($list.Items.Count -eq 0 -and $count.Text -eq '0 tweaks') 'My tweaks starts empty with only originals and Workshop downloads on disk'
+$local.IsChecked = $true
 $list.SelectedItem = @($list.Items | Where-Object Name -eq 'Local original')[0]
 Assert-That ($list.SelectedItem.IsMine -and !$upload.IsVisible -and !$shortcut.IsVisible) 'a local original has no upload action'
 $w.FindName('Search').Text = 'smoothsphere'; Wait-Ui 200
@@ -315,6 +320,94 @@ Assert-That ($w.FindName("Count").Text -eq "Nothing found") "says when nothing i
 $w.FindName("Search").Text = ""; $w.FindName("Local").IsChecked = $true; Wait-Ui 600
 Assert-That ($list.Items.Count -gt 300 -and $w.FindName("Refresh").Content -eq "Refresh") "back to this PC"
 Assert-That ($list.SelectionMode -eq 'Extended' -and $filter.IsVisible -and $delete.IsVisible -and !$delete.IsEnabled) 'Local restores multi-selection and delete controls'
+
+# Date the two earlier saves and add a third copy on disk while the window is open.
+$first = 'Smoothsphere 50% Bigger 20% Slower'
+$second = 'Smoothsphere Viscose Easier 30% Bigger 10% Slower'
+$firstPath = Join-Path $lib.ScenarioFolder "$first.sce"
+$secondPath = Join-Path $lib.ScenarioFolder "$second.sce"
+$source = [ScenarioTweaker.Scenario]::Load($firstPath)
+$extra = $lib.SaveCopy($source, 'Precision warmup', [ScenarioTweaker.Change]::new(), $source.Targets)
+$old = [DateTime]::UtcNow.Date.AddDays(-3)
+[IO.File]::SetLastWriteTimeUtc($firstPath, $old)
+[IO.File]::SetLastWriteTimeUtc($extra.Path, $old)
+[IO.File]::SetLastWriteTimeUtc($secondPath, $old.AddDays(1))
+$tweaks.IsChecked = $true; Wait-Ui 100
+$tabs = $tweaks.Parent
+$right = 0
+$fits = $tabs.ActualWidth -le 290
+foreach ($tab in $tabs.Children) {
+    $pos = $tab.TranslatePoint([Windows.Point]::new(0, 0), $tabs)
+    $fits = $fits -and $tab.IsVisible -and $pos.X -ge $right -and $pos.Y -eq 0 -and $tab.ActualWidth -ge $tab.DesiredSize.Width
+    $right = $pos.X + $tab.ActualWidth
+}
+Assert-That (($tabs.Children.Content -join '|') -ceq 'On this PC|Online|My tweaks' -and $fits -and $right -le $tabs.ActualWidth) "three tabs fit on one row ($right of $($tabs.ActualWidth) px)"
+Assert-That (!$filter.IsVisible -and $delete.IsVisible -and !$delete.IsEnabled -and $list.SelectionMode -eq 'Extended' -and
+    $hint.IsVisible -and $hint.Text -eq 'Search your tweaks' -and $refresh.IsEnabled -and $refresh.Content -eq 'Refresh') 'My tweaks has its own search hint, Refresh and multi-select, without the checkbox'
+Press ($w.FindName('Reset'))
+$list.SelectedItem = @($list.Items | Where-Object Name -eq $second)[0]
+$w.FindName('SizeBox').Text = '125'
+$latest = 'Smoothsphere warmup'
+$name.Text = $latest
+Press $refresh; Wait-For { $list.Items.Count -eq 3 } 10
+Assert-That (($list.Items.Name -join '|') -ceq "$second|Precision warmup|$first" -and $count.Text -eq '3 tweaks' -and
+    !($list.Items | Where-Object { !$_.IsMine -or !$_.MadeByTweaker -or $_.OnlineId })) 'Refresh finds only local tweaks, newest first and alphabetical for equal times'
+$search.Text = 'viscose'
+Assert-That ($count.Text -eq '1 of 3 tweaks' -and $list.SelectedItem.Path -eq $secondPath -and $editor.IsVisible -and
+    $w.Tag -eq $secondPath -and $name.Text -ceq $latest -and $w.FindName('SizeBox').Text -eq '125' -and $create.IsEnabled -and $upload.IsVisible) 'Refresh and search preserve the selected tweak, draft and editor'
+$search.Text = ''
+Press $create
+Assert-That (($list.Items.Name -join '|') -ceq "$latest|$second|Precision warmup|$first" -and $count.Text -eq '4 tweaks' -and
+    $list.Items[0].ModifiedUtc -gt $list.Items[1].ModifiedUtc -and $shortcut.IsVisible) 'a newly created copy goes first immediately, ahead of the older saves'
+$list.SelectedIndex = 0; Wait-Ui 150
+Assert-That ($editor.IsVisible -and $w.FindName('Title').Text -ceq $latest -and $upload.IsEnabled -and $upload.IsVisible -and
+    !$shortcut.IsVisible -and $delete.IsEnabled -and $delete.Content -eq 'Delete') 'one selection in My tweaks opens the editor with Upload to Steam and Delete'
+Save-Shot '18-my-tweaks'
+$steam.Mode = ''; $creates = $steam.Creates
+Press $upload
+Assert-That ($panel.IsVisible -and $w.FindName('UploadName').Text -ceq $latest -and $w.FindName('UploadPrivate').IsChecked) 'My tweaks previews the selected copy privately'
+Press $submit; Wait-For { $back.IsEnabled } 5
+Assert-That ($openSteam.IsVisible -and $steam.Title -ceq $latest -and $steam.Creates -eq ($creates + 1) -and $steam.Visibility -eq 'Private') 'My tweaks sends the selected save once to the simulated Workshop'
+Press $back
+$search.Text = 'SLOWER'
+Assert-That (($list.Items.Name -join '|') -ceq "$second|$first" -and $count.Text -eq '2 of 4 tweaks' -and
+    !$upload.IsVisible -and !$delete.IsEnabled) 'search counts only matching tweaks and clears actions for a hidden selection'
+$search.Text = ''
+$local.IsChecked = $true
+Assert-That ($filter.IsVisible -and !$filter.IsChecked -and $hint.Text -eq 'Search your scenarios' -and $list.Items.Count -gt 300) 'On this PC restores its checkbox and full library'
+$filter.IsChecked = $true
+Assert-That (($list.Items.Name -join '|') -ceq "Precision warmup|$first|$second|$latest") 'Made by Tweaker still filters alphabetically on this PC'
+$tweaks.IsChecked = $true
+$list.SelectedIndex = 0
+$null = $list.SelectedItems.Add($list.Items[1])
+Assert-That ($delete.IsEnabled -and $delete.Content -eq 'Delete 2 selected' -and !$upload.IsVisible) 'multi-select in My tweaks enables batch Delete and hides Upload'
+$w.FindName('Online').IsChecked = $true
+Assert-That ($list.SelectionMode -eq 'Single' -and !$list.SelectedItems.Count -and !$filter.IsVisible -and !$delete.IsVisible -and
+    !$upload.IsVisible -and !$shortcut.IsVisible -and $hint.Text -eq 'Search all online scenarios') 'Online clears the tweak selection and hides all local controls'
+$tweaks.IsChecked = $true; Wait-Ui 600
+Assert-That ($list.SelectionMode -eq 'Extended' -and $list.Items[0].Name -ceq $latest -and $count.Text -eq '4 tweaks' -and
+    $refresh.IsEnabled -and $refresh.Content -eq 'Refresh' -and !$filter.IsVisible) 'a pending online search cannot replace My tweaks'
+$search.Text = 'smoothsphere'
+# WPF registers a separate Ctrl+A command for ListBox.
+$bindings = [Windows.Input.CommandManager].GetField('_classInputBindings', 'Static,NonPublic').GetValue($null)
+$selectAll = $bindings[[Windows.Controls.ListBox]] | Where-Object { $_.Gesture.Key -eq 'A' -and $_.Gesture.Modifiers -eq 'Control' }
+$selectAll.Command.Execute($null, $list)
+Assert-That ($list.SelectedItems.Count -eq 3 -and $delete.Content -eq 'Delete 3 selected' -and $delete.IsEnabled) 'Ctrl+A in My tweaks selects only the filtered copies'
+Press $delete; Confirm-Selection
+Assert-That ($report.Text -eq 'Moved 3 to the Recycle Bin.' -and $count.Text -eq '0 of 1 tweak' -and
+    (Test-Path -LiteralPath $extra.Path) -and @(Get-ChildItem -LiteralPath $bin -Filter 'Smoothsphere*').Count -eq 3) 'batch Delete moves the three selected tweaks to the test bin and preserves the other copy'
+$search.Text = ''
+Assert-That ($count.Text -eq '1 tweak' -and $list.Items[0].Path -eq $extra.Path) 'one remaining copy uses the singular count'
+$w.FindName('Online').IsChecked = $true
+$search.Text = 'goated'
+Wait-For { $list.Items.Count -gt 0 } 5
+$list.SelectedIndex = 0
+Assert-That ($w.FindName('EmptyTitle').Text -like 'Getting*') 'opening an online-only scenario starts a download'
+$tweaks.IsChecked = $true
+$search.Text = ''; Wait-Ui 500
+Assert-That ($w.FindName('EmptyTitle').Text -eq 'Pick a scenario' -and $list.Items.Count -eq 1 -and $online.Fetches -eq 2) 'My tweaks clears the pending online message and cancels the download before it starts'
+$local.IsChecked = $true
+Assert-That ($filter.IsVisible -and $filter.IsChecked -and $list.Items.Count -eq 1) 'On this PC remembers the checkbox setting across tabs'
 $w.Close()
 $w2 = [ScenarioTweaker.MainView]::new($null).Window; $w = $w2; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.ShowActivated = $false; $w.Show(); Wait-Ui 400; Save-Shot '7-notfound'; $w.Close()
 }

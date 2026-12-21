@@ -404,6 +404,7 @@ namespace ScenarioTweaker
         $source = $lib.Save('Original', $ascii.GetBytes($original))
         $scenario = [ScenarioTweaker.Scenario]::Load($source)
         $history = $lib.Save('Historical', $old)
+        [IO.File]::SetLastWriteTimeUtc($history, [DateTime]::UtcNow.Date.AddDays(-1))
         $wrapped = $ascii.GetBytes("Name=Wrapped`r`nDescription=$credit`r`n")
         $null = $lib.Save('Wrapped', ([byte[]](0xE6,0xAC,0x5B,0xF5,1,0,0,0) + [BitConverter]::GetBytes($wrapped.Length) + $wrapped + 0))
         $bare = [ScenarioTweaker.Scenario]::new($ascii.GetBytes("Name=Bare`nTimelimit=45`nTimescale=1.0`n[Bot Profile]`nDescription=Other`n"))
@@ -415,6 +416,10 @@ namespace ScenarioTweaker
         $list = $lib.List()
         $copies = @($list | Where-Object MadeByTweaker)
         Check-Delete ($new.MadeByTweaker -and $added.MadeByTweaker -and ($copies.Name -join ',') -eq 'Added,Historical,New,Wrapped') 'historical, wrapped, new and description-less sources produce recognized copies'
+        $older = ($copies | Where-Object Name -eq Historical).ModifiedUtc
+        $newer = ($copies | Where-Object Name -eq New).ModifiedUtc
+        Check-Delete ($older -eq [IO.File]::GetLastWriteTimeUtc($history) -and $newer -eq [IO.File]::GetLastWriteTimeUtc($new.Path) -and
+            $older -lt $newer -and $newer.Kind -eq 'Utc' -and $new.ModifiedUtc.Kind -eq 'Utc' -and $new.ModifiedUtc -gt $older) 'saved and listed copies carry UTC times, with the historical copy older than the new one'
         Check-Delete ([IO.File]::ReadAllText($added.Path).Contains("Timelimit=45`nTimescale=1.0`nDescription=")) 'missing description added to header without changing the clock'
         $calls = [Collections.Generic.List[string]]::new()
         $unexpected = [Func[string,bool]]{ param($path) $calls.Add($path); return $false }

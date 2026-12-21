@@ -18,6 +18,7 @@ namespace ScenarioTweaker
         public string Path { get; set; }
         public string Name { get; set; }
         public string Author { get; set; }
+        public DateTime ModifiedUtc { get; internal set; }
         public bool IsMine { get; set; }
         public bool MadeByTweaker { get; internal set; }
         internal byte[] Fingerprint;
@@ -446,9 +447,11 @@ namespace ScenarioTweaker
                         byte[] bytes = File.ReadAllBytes(file);
                         var s = new Scenario(bytes);
                         bool local = folder == ScenarioFolder;
-                        if (local && s.MadeByTweaker && SafePath(file) != null)
-                            all.Add(CopyInfo(file, s.Name, s.Author, bytes));
-                        else all.Add(new ScenarioInfo { Path = file, Name = s.Name, Author = s.Author, IsMine = local });
+                        var item = local && s.MadeByTweaker && SafePath(file) != null
+                            ? CopyInfo(file, s.Name, s.Author, bytes)
+                            : new ScenarioInfo { Path = file, Name = s.Name, Author = s.Author, IsMine = local };
+                        item.ModifiedUtc = File.GetLastWriteTimeUtc(file);
+                        all.Add(item);
                     }
                     catch (InvalidDataException) { }
                     catch (IOException) { }
@@ -493,7 +496,9 @@ namespace ScenarioTweaker
         public ScenarioInfo SaveCopy(Scenario source, string name, Change change, IEnumerable<Target> picked)
         {
             byte[] bytes = source.Build(name, change, picked);
-            return CopyInfo(Save(name, bytes), name, source.Author, bytes);
+            var copy = CopyInfo(Save(name, bytes), name, source.Author, bytes);
+            copy.ModifiedUtc = DateTime.UtcNow;
+            return copy;
         }
 
         string SafePath(string path)
