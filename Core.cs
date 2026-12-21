@@ -355,10 +355,12 @@ namespace ScenarioTweaker
         public string ScenarioFolder { get; private set; }
         public string WorkshopFolder { get; private set; }
         public string GameFolder { get; private set; }
+        internal string SteamApps { get; private set; }
 
         // steamApps is the "steamapps" folder that KovaaK's is installed in.
         public Library(string steamApps)
         {
+            SteamApps = steamApps;
             ScenarioFolder = Path.Combine(steamApps, @"common\FPSAimTrainer\FPSAimTrainer\Saved\SaveGames\Scenarios");
             WorkshopFolder = Path.Combine(steamApps, @"workshop\content\" + AppId);
             GameFolder = Path.Combine(steamApps, @"common\FPSAimTrainer");

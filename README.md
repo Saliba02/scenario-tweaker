@@ -30,4 +30,5 @@ Then open `Scenario Tweaker.exe`. Online downloads need Steam running and KovaaK
 
 - Speed changes sideways movement, bounces, flying and dashes. Gravity is changed to match, so bounces keep their height.
 - Scenarios where hidden launchers throw the target around may not change speed properly.
+- Online fetches and uploads run in a hidden, short-lived copy of the app. Steam counts KovaaK's as running only for those few seconds, never while the window is open.
 - This is an early version. It is not made by or connected to KovaaK's.

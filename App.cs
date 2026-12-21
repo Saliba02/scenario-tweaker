@@ -19,15 +19,19 @@ namespace ScenarioTweaker
     public static class Program
     {
         [STAThread]
-        public static void Main()
+        public static int Main(string[] args)
         {
+            // A hidden copy the window started to talk to Steam: no window, one job, then exit.
+            if (args.Length == 1 && args[0] == SteamWorker.Flag) return SteamWorker.Serve();
             var app = new Application();
             app.DispatcherUnhandledException += (s, e) =>
             {
                 MessageBox.Show("Something went wrong, and nothing was saved.\n\n" + e.Exception.Message, "Scenario Tweaker");
                 e.Handled = true;
             };
-            app.Run(new MainView(Library.Find()).Window);
+            try { app.Run(new MainView(Library.Find()).Window); }
+            finally { SteamWorker.StopAll(); }
+            return 0;
         }
     }
 
@@ -185,7 +189,8 @@ namespace ScenarioTweaker
             areaAfter.SizeChanged += (s, e) => PlaceBalls();
             Window.Activated += (s, e) => Run(true);
             Window.Deactivated += (s, e) => Run(false);
-            Window.Closed += (s, e) => Run(false);
+            // A fetch may still be running. Never leave Steam counting KovaaK's as open.
+            Window.Closed += (s, e) => { Run(false); SteamWorker.StopAll(); };
         }
 
         // ---- The list ----

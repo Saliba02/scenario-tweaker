@@ -408,7 +408,14 @@ $search.Text = ''; Wait-Ui 500
 Assert-That ($w.FindName('EmptyTitle').Text -eq 'Pick a scenario' -and $list.Items.Count -eq 1 -and $online.Fetches -eq 2) 'My tweaks clears the pending online message and cancels the download before it starts'
 $local.IsChecked = $true
 Assert-That ($filter.IsVisible -and $filter.IsChecked -and $list.Items.Count -eq 1) 'On this PC remembers the checkbox setting across tabs'
+# Closing the window ends a running Steam worker, so Steam never keeps counting KovaaK's as open.
+$progress = [Collections.Concurrent.ConcurrentQueue[string]]::new()
+$pending = [Background]::Upload([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'hang')), $lib, $extra, $progress)
+Wait-For { $progress -contains 'Uploading... 25%' } 30
+$running = Count-Workers
 $w.Close()
+$ended = $pending.Wait(5000)
+Assert-That ($running -eq 1 -and $ended -and $pending.Result.Problem -like 'Steam stopped before it finished.*may have created*' -and !(Count-Workers)) 'closing the window ends the running Steam worker at once'
 $w2 = [ScenarioTweaker.MainView]::new($null).Window; $w = $w2; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.ShowActivated = $false; $w.Show(); Wait-Ui 400; Save-Shot '7-notfound'; $w.Close()
 }
 finally {

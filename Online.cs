@@ -1,6 +1,8 @@
 // Finds scenarios in KovaaK's online list and asks the Steam program to fetch them.
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -202,11 +204,17 @@ namespace ScenarioTweaker
 
     public sealed class WorkshopUpload
     {
+        internal const string Sending = "Uploading...";
+        internal const string MayExist = " Steam may have created an item. Check your Workshop before trying again.";
         readonly IWorkshop steam;
         readonly Func<string, int, TitlePage> online;
         readonly int submitSeconds;
+        readonly SteamWorker worker;
 
-        public WorkshopUpload() : this(new SteamFetcher.NativeWorkshop(), OnlineList.Titles) { }
+        // The window's uploader. Every step runs in a separate, short-lived worker process.
+        public WorkshopUpload() : this(new SteamWorker()) { }
+
+        public WorkshopUpload(SteamWorker worker) { this.worker = worker; }
 
         public WorkshopUpload(IWorkshop steam, Func<string, int, TitlePage> online, int submitSeconds = 240)
         {
@@ -285,8 +293,26 @@ namespace ScenarioTweaker
                 throw new OnlineException("That name is already on Steam Workshop. Save a copy with a different name.");
         }
 
+        // Read-only: is this title already on Steam Workshop? Creates nothing.
+        internal UploadResult Check(string gameFolder, string title)
+        {
+            var result = new UploadResult();
+            try
+            {
+                lock (SteamFetcher.OneAtATime)
+                {
+                    steam.Init(gameFolder);
+                    try { CheckName(title, result); }
+                    finally { steam.Shutdown(); }
+                }
+            }
+            catch (OnlineException e) { result.Problem = e.Message; }
+            return result;
+        }
+
         public UploadResult Upload(Library library, ScenarioInfo copy, WorkshopVisibility visibility, Action<string> report)
         {
+            if (worker != null) return worker.Upload(library, copy, visibility, report);
             var result = new UploadResult();
             bool requested = false;
             try
@@ -307,7 +333,7 @@ namespace ScenarioTweaker
                             if (saved.Name != name) throw new OnlineException("The name changed. Check your copy again.");
                             if (saved.Description.Contains('\0') || Encoding.UTF8.GetByteCount(saved.Description) >= 8000)
                                 throw new OnlineException("Steam can't accept the saved description. Nothing was created.");
-                            report("Uploading...");
+                            report(Sending);
                             requested = true;
                             Publish(result, saved, visibility, content, preview, report);
                         });
@@ -319,7 +345,7 @@ namespace ScenarioTweaker
             catch (InvalidDataException e) { result.Problem = e.Message; }
             catch (Exception) { result.Problem = requested ? "Couldn't confirm the upload." : "Couldn't prepare the upload. Check the saved file and Steam."; }
             if (result.Problem != null && requested && result.ItemId == 0)
-                result.Problem += " Steam may have created an item. Check your Workshop before trying again.";
+                result.Problem += MayExist;
             return result;
         }
 
@@ -345,7 +371,7 @@ namespace ScenarioTweaker
                 steam.Progress(out done, out total);
                 if (total == 0) return;
                 int percent = (int)Math.Min(100, 100.0 * done / total);
-                if (percent != last) report("Uploading... " + percent + "%");
+                if (percent != last) report(Sending + " " + percent + "%");
                 last = percent;
             });
             result.NeedsAgreement = submitted[4] != 0;
@@ -403,20 +429,40 @@ namespace ScenarioTweaker
         [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUtils_IsAPICallCompleted(IntPtr utils, ulong call, [MarshalAs(UnmanagedType.I1)] out bool failed);
         [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUtils_GetAPICallResult(IntPtr utils, ulong call, [Out] byte[] result, int size, int kind, [MarshalAs(UnmanagedType.I1)] out bool failed);
 
-        // Returns the fetched .sce file.
+        // Returns the fetched .sce file. Runs in a worker process.
         public static string Fetch(string gameFolder, string name, ulong uploader)
+        {
+            return SteamWorker.Field(Ask("fetch", gameFolder, name, uploader), "Path");
+        }
+
+        // Returns the Workshop number, or 0 if Steam doesn't have it. Downloads nothing. Runs in a worker process.
+        public static ulong Locate(string gameFolder, string name, ulong uploader)
+        {
+            ulong id;
+            if (!ulong.TryParse(SteamWorker.Field(Ask("locate", gameFolder, name, uploader), "WorkshopId"), NumberStyles.None, CultureInfo.InvariantCulture, out id))
+                throw new OnlineException(SteamWorker.Garbled);
+            return id;
+        }
+
+        static Dictionary<string, object> Ask(string command, string gameFolder, string name, ulong uploader)
+        {
+            return new SteamWorker().Run(new Dictionary<string, object> { { "Command", command }, { "Game", gameFolder }, { "Name", name },
+                { "Uploader", uploader.ToString(CultureInfo.InvariantCulture) } }, null);
+        }
+
+        // Only the worker process calls these two.
+        internal static string FetchHere(string gameFolder, string name, ulong uploader)
         {
             return Connected(gameFolder, () => FetchConnected(name, uploader));
         }
 
-        // Returns the Workshop number, or 0 if Steam doesn't have it. Downloads nothing.
-        public static ulong Locate(string gameFolder, string name, ulong uploader)
+        internal static ulong LocateHere(string gameFolder, string name, ulong uploader)
         {
             return Connected(gameFolder, () => { IntPtr ugc, utils; Connect(out ugc, out utils); return FindItem(ugc, utils, name, uploader); });
         }
 
-        // Connects only while it works, so Steam
-        // shows KovaaK's as running for as short a time as possible.
+        // Connects only while it works. Steam still counts the process as KovaaK's
+        // until it exits, which is why this only ever runs in a short-lived worker.
         static T Connected<T>(string gameFolder, Func<T> work)
         {
             lock (OneAtATime)
@@ -436,6 +482,8 @@ namespace ScenarioTweaker
 
         static IntPtr Init(string dll)
         {
+            // Steam would treat the window itself as KovaaK's until it closes.
+            if (!SteamWorker.InWorker) throw new InvalidOperationException("Steam is only reached from a worker process.");
             IntPtr module = dll != null && Environment.Is64BitProcess ? LoadLibrary(dll) : IntPtr.Zero;
             if (module == IntPtr.Zero)
                 throw new OnlineException("The Steam part of KovaaK's is missing or incompatible.");
@@ -723,6 +771,211 @@ namespace ScenarioTweaker
                 SteamAPI_RunCallbacks();
             }
             return true;
+        }
+    }
+
+    // Runs Steam work in a hidden, short-lived copy of this program. Steam counts whichever
+    // process connects as KovaaK's until that process exits, so the window never connects itself.
+    // One JSON request goes in on stdin; progress, then a result or an error, come back on stdout.
+    public sealed class SteamWorker
+    {
+        internal const string Flag = "--steam-worker";
+        internal const string Garbled = "Steam's helper sent something the app doesn't understand.";
+        static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
+        static readonly object activeLock = new object();
+        static Process active;
+        internal static bool InWorker { get; private set; }
+
+        readonly string program, arguments;
+        readonly TimeSpan limit;
+
+        public SteamWorker() : this(typeof(SteamWorker).Assembly.Location, Flag, TimeSpan.FromMinutes(15)) { }
+
+        public SteamWorker(string program, string arguments, TimeSpan limit)
+        {
+            this.program = program;
+            this.arguments = arguments;
+            this.limit = limit;
+        }
+
+        // Ends the running worker, if there is one. The window calls this when it closes.
+        public static void StopAll()
+        {
+            lock (activeLock) Kill(active);
+        }
+
+        static void Kill(Process process)
+        {
+            try { if (process != null && !process.HasExited) process.Kill(); }
+            catch (InvalidOperationException) { }   // never started, or already gone
+            catch (Win32Exception) { }              // already exiting
+        }
+
+        // Sends one request, passes on progress as it arrives and returns the answer.
+        // The worker has exited, or has been ended, by the time this returns.
+        public Dictionary<string, object> Run(Dictionary<string, object> request, Action<string> progress)
+        {
+            lock (SteamFetcher.OneAtATime)
+            using (var process = new Process())
+            {
+                var lines = new BlockingCollection<string>();
+                process.StartInfo = new ProcessStartInfo(program, arguments) {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true,
+                    StandardOutputEncoding = Utf8, StandardErrorEncoding = Utf8 };
+                process.OutputDataReceived += (s, e) =>
+                {
+                    try { if (e.Data == null) lines.CompleteAdding(); else lines.Add(e.Data); }
+                    catch (InvalidOperationException) { }
+                };
+                process.ErrorDataReceived += (s, e) => { };     // read so it never fills up; never shown
+                try
+                {
+                    try { process.Start(); }
+                    catch (Win32Exception) { throw new OnlineException("The app couldn't start its Steam helper."); }
+                    lock (activeLock) active = process;
+                    process.BeginOutputReadLine();
+                    process.BeginErrorReadLine();
+                    // Stays open: the worker ends itself if this pipe closes before it is done.
+                    byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(request) + "\n");
+                    try { process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length); process.StandardInput.BaseStream.Flush(); }
+                    catch (IOException) { }                     // it already stopped; the missing answer says so
+                    var timer = Stopwatch.StartNew();
+                    while (true)
+                    {
+                        string line;
+                        TimeSpan left = limit - timer.Elapsed;
+                        if (!lines.TryTake(out line, left > TimeSpan.Zero ? left : TimeSpan.Zero))
+                            throw new OnlineException(lines.IsCompleted ? "Steam stopped before it finished." : "Steam took too long to answer.");
+                        var answer = Read(line);
+                        if (answer == null) continue;
+                        string kind = Field(answer, "Event");
+                        if (kind == "progress") { if (progress != null) progress(Field(answer, "Message")); }
+                        else if (kind == "error") throw new OnlineException(Field(answer, "Message"));
+                        else if (kind == "result") { process.WaitForExit(10000); return answer; }
+                        else throw new OnlineException(Garbled);
+                    }
+                }
+                finally
+                {
+                    lock (activeLock) active = null;
+                    Kill(process);
+                    try { process.WaitForExit(5000); }
+                    catch (InvalidOperationException) { }
+                }
+            }
+        }
+
+        // Lines that aren't the worker's own, such as Steam's notes to itself, are skipped.
+        static Dictionary<string, object> Read(string line)
+        {
+            if (!line.StartsWith("{", StringComparison.Ordinal)) return null;
+            Dictionary<string, object> answer;
+            try { answer = new JavaScriptSerializer().DeserializeObject(line) as Dictionary<string, object>; }
+            catch (ArgumentException) { answer = null; }
+            if (answer == null) throw new OnlineException(Garbled);
+            return answer;
+        }
+
+        internal static string Field(Dictionary<string, object> answer, string key)
+        {
+            object value;
+            if (!answer.TryGetValue(key, out value) || !(value is string)) throw new OnlineException(Garbled);
+            return (string)value;
+        }
+
+        internal UploadResult Upload(Library library, ScenarioInfo copy, WorkshopVisibility visibility, Action<string> report)
+        {
+            bool requested = false;
+            try
+            {
+                var answer = Run(new Dictionary<string, object> {
+                    { "Command", "upload" }, { "Library", library.SteamApps }, { "Path", copy.Path }, { "Name", copy.Name },
+                    { "IsMine", copy.IsMine }, { "MadeByTweaker", copy.MadeByTweaker }, { "OnlineId", copy.OnlineId },
+                    { "Fingerprint", copy.Fingerprint == null ? null : Convert.ToBase64String(copy.Fingerprint) },
+                    { "Visibility", (int)visibility } },
+                    message => { requested |= message.StartsWith(WorkshopUpload.Sending, StringComparison.Ordinal); report(message); });
+                ulong id;
+                object agreement, existing, problem;
+                if (!ulong.TryParse(Field(answer, "ItemId"), NumberStyles.None, CultureInfo.InvariantCulture, out id) ||
+                    !answer.TryGetValue("NeedsAgreement", out agreement) || !(agreement is bool) ||
+                    !answer.TryGetValue("AlreadyUploaded", out existing) || !(existing is bool) ||
+                    !answer.TryGetValue("Problem", out problem) || !(problem == null || problem is string))
+                    throw new OnlineException(Garbled);
+                return new UploadResult { ItemId = id, NeedsAgreement = (bool)agreement, AlreadyUploaded = (bool)existing, Problem = (string)problem };
+            }
+            catch (OnlineException e) { return new UploadResult { Problem = e.Message + (requested ? WorkshopUpload.MayExist : "") }; }
+            catch (Exception)
+            {
+                return new UploadResult { Problem = requested ? "Couldn't confirm the upload." + WorkshopUpload.MayExist : "Couldn't prepare the upload. Check the saved file and Steam." };
+            }
+        }
+
+        // ---- Inside the worker process ----
+
+        internal static int Serve()
+        {
+            return Serve(Console.OpenStandardInput(), Console.OpenStandardOutput(),
+                () => new WorkshopUpload(new SteamFetcher.NativeWorkshop(), OnlineList.Titles));
+        }
+
+        internal static int Serve(Stream input, Stream output, Func<WorkshopUpload> uploads)
+        {
+            InWorker = true;
+            var writer = new StreamWriter(output, Utf8) { AutoFlush = true };
+            // Starts on a fresh line, so a half line printed by Steam can't swallow an event.
+            Action<string, Dictionary<string, object>> send = (kind, e) =>
+            {
+                e["Event"] = kind;
+                writer.Write("\n" + new JavaScriptSerializer().Serialize(e) + "\n");
+            };
+            Func<string, Dictionary<string, object>> message = text => new Dictionary<string, object> { { "Message", text } };
+            var reader = new StreamReader(input, Utf8);
+            string line = reader.ReadLine();
+            // The window holds this pipe open until it has the answer. If the window goes
+            // away first, end right now, so Steam never keeps counting this process.
+            new Thread(() =>
+            {
+                try { while (reader.Read() >= 0) { } }
+                catch (IOException) { }
+                Process.GetCurrentProcess().Kill();
+            }) { IsBackground = true }.Start();
+            try
+            {
+                var request = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(line);
+                send("result", Answer(request, uploads, text => send("progress", message(text))));
+                return 0;
+            }
+            catch (OnlineException e) { send("error", message(e.Message)); }
+            catch (Exception) { send("error", message("Steam's helper ran into a problem. Try again.")); }
+            return 1;
+        }
+
+        static Dictionary<string, object> Answer(Dictionary<string, object> r, Func<WorkshopUpload> uploads, Action<string> report)
+        {
+            string command = Field(r, "Command");
+            if (command == "upload")
+            {
+                object fingerprint;
+                r.TryGetValue("Fingerprint", out fingerprint);
+                var copy = new ScenarioInfo { Path = Field(r, "Path"), Name = Field(r, "Name"), IsMine = (bool)r["IsMine"],
+                    MadeByTweaker = (bool)r["MadeByTweaker"], OnlineId = (int)r["OnlineId"],
+                    Fingerprint = fingerprint == null ? null : Convert.FromBase64String((string)fingerprint) };
+                return Encode(uploads().Upload(new Library(Field(r, "Library")), copy, (WorkshopVisibility)(int)r["Visibility"], report));
+            }
+            string game = Field(r, "Game"), name = Field(r, "Name");
+            if (command == "check") return Encode(uploads().Check(game, name));
+            ulong uploader = ulong.Parse(Field(r, "Uploader"), NumberStyles.None, CultureInfo.InvariantCulture);
+            if (command == "fetch") return new Dictionary<string, object> { { "Path", SteamFetcher.FetchHere(game, name, uploader) } };
+            if (command == "locate")
+                return new Dictionary<string, object> { { "WorkshopId", SteamFetcher.LocateHere(game, name, uploader).ToString(CultureInfo.InvariantCulture) } };
+            throw new InvalidDataException();
+        }
+
+        static Dictionary<string, object> Encode(UploadResult result)
+        {
+            return new Dictionary<string, object> { { "ItemId", result.ItemId.ToString(CultureInfo.InvariantCulture) },
+                { "NeedsAgreement", result.NeedsAgreement }, { "AlreadyUploaded", result.AlreadyUploaded }, { "Problem", result.Problem } };
         }
     }
 }

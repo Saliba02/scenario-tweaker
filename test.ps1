@@ -1,6 +1,6 @@
 # Checks the editing code against every scenario on this PC.
 # Only reads the KovaaK's folders; test copies go to a temporary folder.
-param([switch]$DeleteOnly, [switch]$UploadOnly, [switch]$UploadFixture)
+param([switch]$DeleteOnly, [switch]$UploadOnly, [switch]$UploadFixture, [string]$WorkerHost)
 $ErrorActionPreference = 'Stop'
 $core = [IO.File]::ReadAllText("$PSScriptRoot\Core.cs")
 
@@ -8,7 +8,7 @@ $fails = 0
 function Assert-That($ok, $what) { if (-not $ok) { $script:fails++; Write-Output "FAIL: $what" } }
 
 # Shared with the window test. Only Steam and the online list are simulated.
-if ($UploadOnly -or $UploadFixture) {
+if ($UploadOnly -or $UploadFixture -or $WorkerHost) {
     Add-Type -AssemblyName PresentationCore, WindowsBase
     $app = [Reflection.Assembly]::LoadFrom("$PSScriptRoot\Scenario Tweaker.exe")
     function Add-TestCode([string]$code) {
@@ -25,10 +25,20 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using ScenarioTweaker;
+
+public static class Background
+{
+    public static Task<UploadResult> Upload(WorkshopUpload upload, Library lib, ScenarioInfo copy, ConcurrentQueue<string> messages)
+    {
+        return Task.Run(() => upload.Upload(lib, copy, WorkshopVisibility.Private, messages.Enqueue));
+    }
+}
 
 public class TestWorkshop : IWorkshop
 {
@@ -311,9 +321,88 @@ public class TestWorkshop : IWorkshop
     }
 }
 '@
+    # A separate process running the app's own worker code, with Steam simulated in one mode.
+    if ($WorkerHost) {
+        $steam = [TestWorkshop]::new()
+        $steam.Pause = $WorkerHost -eq 'hang'
+        if ($WorkerHost -ne 'ok' -and $WorkerHost -ne 'hang') { $steam.Mode = $WorkerHost }
+        $serve = [ScenarioTweaker.SteamWorker].GetMethod('Serve', [Reflection.BindingFlags]'Static,NonPublic', $null,
+            [type[]]@([IO.Stream], [IO.Stream], [Func[ScenarioTweaker.WorkshopUpload]]), $null)
+        exit $serve.Invoke($null, @([Console]::OpenStandardInput(), [Console]::OpenStandardOutput(), [Func[ScenarioTweaker.WorkshopUpload]]{ $steam.Uploader() }))
+    }
+    function New-TestWorker([string]$mode, [double]$seconds = 60) {
+        [ScenarioTweaker.SteamWorker]::new("$PSHOME\powershell.exe",
+            "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSScriptRoot\test.ps1`" -WorkerHost $mode", [TimeSpan]::FromSeconds($seconds))
+    }
+    function Count-Workers {
+        @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$PID" | Where-Object { $_.Name -eq 'Scenario Tweaker.exe' -or $_.Name -eq 'powershell.exe' }).Count
+    }
     if ($UploadFixture) { return }
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('st-upload-' + [guid]::NewGuid())
     try { [TestWorkshop]::CheckAll([ScenarioTweaker.Library]::new($tmp)) }
+    finally { if ([IO.Directory]::Exists($tmp)) { [IO.Directory]::Delete($tmp, $true) } }
+
+    # The window never talks to Steam itself: Steam would count it as KovaaK's until it closed.
+    # Each check goes through a real worker process and its pipes, and leaves no process behind.
+    function Check-Worker($ok, $what) {
+        if (-not $ok) { throw "FAIL: $what" }
+        Write-Output "ok: $what"
+    }
+    $accents = "$([char]0xE9)$([char]0x6F22)$([char]0x5B57)"
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "st-worker-$accents-$([guid]::NewGuid())"
+    try {
+        $lib = [ScenarioTweaker.Library]::new($tmp)
+        $source = $lib.Save('Original', [Text.Encoding]::UTF8.GetBytes("Name=Original`r`nAuthorsTag=Player`r`nDescription=Practice`r`nTimelimit=45`r`nTimescale=1.0`r`n"))
+        $copy = $lib.SaveCopy([ScenarioTweaker.Scenario]::Load($source), 'Worker check ' + [guid]::NewGuid().ToString('N').Substring(0, 12),
+            [ScenarioTweaker.Change]::new(), [ScenarioTweaker.Target[]]@())
+        function Send-Upload($upload) {
+            $script:messages = [Collections.Generic.List[string]]::new()
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $result = $upload.Upload($lib, $copy, 'Private', [Action[string]]{ param($m) $script:messages.Add($m) })
+            $script:seconds = $clock.Elapsed.TotalSeconds
+            if (Count-Workers) { throw 'FAIL: a worker process was left running' }
+            return $result
+        }
+        $sequence = 'Checking name...|Preparing files...|Uploading...|Uploading... 25%|Uploading... 100%|Verifying...'
+
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'ok')))
+        Check-Worker ($r.Problem -eq $null -and $r.ItemId -eq [TestWorkshop]::Item -and !$r.NeedsAgreement -and !$r.AlreadyUploaded -and
+            ($messages -join '|') -ceq $sequence) "worker upload streams every progress step and returns item $($r.ItemId), path with $accents decoded"
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'create-legal')))
+        Check-Worker ($r.NeedsAgreement -and $r.ItemId -eq [TestWorkshop]::Item -and $r.Problem -ceq "Accept Steam's Workshop agreement to continue." -and
+            $r.ItemLink -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::Item)) 'agreement flag and its item cross the worker boundary'
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'submit-error')))
+        Check-Worker ($r.ItemId -eq [TestWorkshop]::Item -and $r.Problem -ceq "Steam didn't confirm the upload." -and !$r.NeedsAgreement -and
+            ($messages -join '|') -ceq 'Checking name...|Preparing files...|Uploading...|Uploading... 25%|Uploading... 100%') 'a partial upload keeps its created item ID'
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'private')))
+        Check-Worker ($r.AlreadyUploaded -and $r.ItemId -eq [TestWorkshop]::ExistingItem -and $r.Problem -like '*already uploaded*' -and
+            ($messages -join '|') -ceq 'Checking name...') 'an earlier private upload returns its existing ID and stops before Steam creates anything'
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'hang' 15)))
+        Check-Worker ($r.Problem -ceq "Steam took too long to answer. Steam may have created an item. Check your Workshop before trying again." -and
+            $r.ItemId -eq 0 -and $messages -contains 'Uploading... 25%' -and $seconds -lt 20) "a stuck worker is ended at its time limit ($([int]$seconds) s) with a check-your-Workshop warning"
+
+        # The real app file as the worker. Nothing here reaches Steam: its game folder doesn't exist.
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new())
+        Check-Worker (($messages -join '|') -ceq 'Checking name...' -and $r.ItemId -eq 0 -and !$r.AlreadyUploaded -and !$r.NeedsAgreement -and
+            ($r.Problem -ceq "The Steam part of KovaaK's is missing or incompatible." -or $r.Problem -like "Couldn't check KovaaK's online list*")) "Scenario Tweaker.exe --steam-worker reads the saved copy at a $accents path and reports: $($r.Problem)"
+        $problem = $null
+        try { $null = [ScenarioTweaker.SteamFetcher]::Fetch($lib.GameFolder, "Smoothsphere $accents", 0) } catch { $problem = $_.Exception.InnerException }
+        Check-Worker ($problem -is [ScenarioTweaker.OnlineException] -and $problem.Message -ceq "The Steam part of KovaaK's is missing or incompatible." -and
+            !(Count-Workers)) 'a fetch error from the worker reaches the window as the same message'
+        $problem = $null
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        try { $null = [ScenarioTweaker.SteamWorker]::new([ScenarioTweaker.SteamWorker].Assembly.Location, '--steam-worker', [TimeSpan]::Zero).Run(
+            [Collections.Generic.Dictionary[string,object]]::new(), $null) } catch { $problem = $_.Exception.InnerException }
+        Check-Worker ($problem.Message -ceq 'Steam took too long to answer.' -and $clock.ElapsedMilliseconds -lt 6000 -and !(Count-Workers)) 'the real worker is ended at its time limit'
+
+        # Without the guard this would fail differently, still without Steam: the folder has no Steam file.
+        $native = [Activator]::CreateInstance([ScenarioTweaker.SteamFetcher].GetNestedType('NativeWorkshop', 'NonPublic'))
+        $problem = $null
+        try { ([ScenarioTweaker.IWorkshop]$native).Init($lib.GameFolder) } catch { $problem = $_.Exception.InnerException }
+        Check-Worker ($problem -is [InvalidOperationException]) 'Steam refuses to start inside this process'
+        $loaded = @([Diagnostics.Process]::GetCurrentProcess().Modules | Where-Object ModuleName -eq 'steam_api64.dll')
+        Check-Worker (!$loaded.Count -and !$env:SteamAppId -and !$env:SteamGameId) 'this process never loaded steam_api64.dll or set SteamAppId or SteamGameId'
+    }
     finally { if ([IO.Directory]::Exists($tmp)) { [IO.Directory]::Delete($tmp, $true) } }
     Write-Output 'All checks passed'
     exit 0
