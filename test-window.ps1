@@ -135,6 +135,89 @@ function Press-Escape {
 Assert-That ($list.Items.Count -gt 300) "list is filled ($($list.Items.Count))"
 $local = $w.FindName('Local'); $tweaks = $w.FindName('MyTweaks'); $search = $w.FindName('Search')
 $hint = $w.FindName('SearchHint'); $count = $w.FindName('Count'); $refresh = $w.FindName('Refresh')
+
+# Shimmer: a picked row gets a bright rim, a halo, a light inside its outline and a 3 px nudge.
+# The light only moves while the window is in front. Windows animations are switched on here, and off for one check.
+$motion = $view.GetType().GetField('motion', 'Instance,NonPublic').GetValue($view)
+$motionType = $motion.GetType()
+$animations = $motionType.GetField('Animations', 'Static,NonPublic'); $windowsAnimations = $animations.GetValue($null)
+$animations.SetValue($null, [Func[bool]]{ $true })
+function Ticking { $motionType.GetProperty('Ticking', [Reflection.BindingFlags]'Instance,NonPublic').GetValue($motion) }
+function In-Front($on) { $w.GetType().GetMethod($(if ($on) { 'OnActivated' } else { 'OnDeactivated' }), [Reflection.BindingFlags]'Instance,NonPublic').Invoke($w, @([EventArgs]::Empty)) }
+function Part($c, $n) { $c.Template.FindName($n, $c) }
+function Row-Of($item) { $list.ItemContainerGenerator.ContainerFromItem($item) }
+function Look-Of($c) {
+    $moves = (Part $c 'root').RenderTransform.Children
+    [pscustomobject]@{ Wash = (Part $c 'wash').Opacity; Band = (Part $c 'band').Opacity; Halo = (Part $c 'halo').Opacity
+        Rim = (Part $c 'rim').BorderBrush.Color; Scale = $moves[0].ScaleX; X = $moves[1].X
+        Light = (Part $c 'wash').Background; Drift = (Part $c 'band').Background.RelativeTransform.Children[1] }
+}
+function Is-Quiet($c) { $l = Look-Of $c
+    $l.Wash -eq 0 -and $l.Band -eq 0 -and $l.Halo -eq 0 -and $l.Rim.A -eq 0 -and $l.X -eq 0 -and $l.Scale -eq 1 -and !$l.Light.HasAnimatedProperties -and !$l.Drift.HasAnimatedProperties }
+function Realized { if ($list.Items.Count) { @(0..($list.Items.Count - 1) | ForEach-Object { $list.ItemContainerGenerator.ContainerFromIndex($_) } | Where-Object { $_ }) } else { @() } }
+$lock = [Windows.Media.Color]::FromRgb(0xD4, 0xD4, 0xD8)
+$pick = @($list.Items | Where-Object Name -eq 'Practice 004')[0]
+$editor = $w.FindName('Editor')
+$list.SelectedItem = $pick
+$settling = $editor.HasAnimatedProperties -and $editor.RenderTransform.HasAnimatedProperties -and $w.FindName('Title').Text -eq 'Practice 004' -and $editor.IsVisible
+Wait-Ui 400
+Assert-That ($settling -and $editor.Opacity -eq 1 -and $editor.RenderTransform.Y -eq 0 -and !$editor.HasAnimatedProperties -and !$editor.RenderTransform.HasAnimatedProperties) 'opening a scenario shows its data at once while the editor fades up and settles, then rests exactly in place'
+$row = Row-Of $pick; $root = Part $row 'root'
+$order = @('halo', 'b', 'wash', 'band', 'rim') | ForEach-Object { $root.Children.IndexOf((Part $row $_)) }
+Assert-That (($order -join ',') -eq '0,1,2,3,4' -and !(Part $row 'wash').IsHitTestVisible -and !(Part $row 'band').IsHitTestVisible -and
+    (Part $row 'rim').Child -is [Windows.Controls.ContentPresenter] -and $root.LayoutTransform -eq [Windows.Media.Transform]::Identity -and
+    $row.LayoutTransform -eq [Windows.Media.Transform]::Identity) 'row light layers sit under the text, ignore the mouse, and rows move only with RenderTransform'
+$l = Look-Of $row
+Assert-That ($l.Wash -eq 1 -and $l.Band -eq 1 -and $l.Halo -eq 1 -and $l.Rim -eq $lock -and $l.X -eq 3 -and $l.Scale -eq 1 -and $l.Light.Opacity -eq 0.3 -and
+    !$l.Light.HasAnimatedProperties -and !$l.Drift.HasAnimatedProperties -and (Ticking) -eq 0) 'a selected row lights its rim, halo and fill and rests 3 px right at 100%, still while the window is behind others'
+$scroller = $root; while ($scroller -isnot [Windows.Controls.ScrollContentPresenter]) { $scroller = [Windows.Media.VisualTreeHelper]::GetParent($scroller) }
+$box = $root.TransformToAncestor($scroller).TransformBounds([Windows.Rect]::new(-2, -2, $root.ActualWidth + 4, $root.ActualHeight + 4))
+$popped = $root.ActualWidth * 0.009
+Assert-That ($box.Left - $popped -ge 0 -and $box.Right + $popped -le $scroller.ActualWidth) "the nudged, popped row and its halo fit inside the list ($([Math]::Round($box.Left - $popped, 1)) to $([Math]::Round($box.Right + $popped, 1)) of $($scroller.ActualWidth) px)"
+In-Front $true; Wait-Ui 300
+$x = $l.Drift.X; Wait-Ui 400
+Assert-That ((Ticking) -eq 1 -and $l.Light.HasAnimatedProperties -and $l.Drift.HasAnimatedProperties -and $l.Drift.X -ne $x -and
+    $l.Light.Opacity -ge 0.23 -and $l.Light.Opacity -le 0.375) "in front, only the selected row shimmers (band drifted $([Math]::Round($x, 3)) to $([Math]::Round($l.Drift.X, 3)))"
+In-Front $false
+$x = $l.Drift.X; $tone = $l.Light.Opacity; Wait-Ui 400
+Assert-That ((Ticking) -eq 0 -and !$l.Light.HasAnimatedProperties -and !$l.Drift.HasAnimatedProperties -and $l.Drift.X -eq $x -and
+    $l.Light.Opacity -eq $tone -and (Look-Of $row).Wash -eq 1) 'behind other windows the shimmer pauses where it is'
+In-Front $true; Wait-Ui 300
+Assert-That ((Ticking) -eq 1 -and $l.Light.HasAnimatedProperties -and $l.Drift.HasAnimatedProperties -and $l.Drift.X -ne $x) 'back in front it resumes'
+$hp = @($w.FindName('HealthChips').Children | Where-Object Content -eq '200%')[0]
+$rg = @($w.FindName('RegenChips').Children | Where-Object Content -eq '50%')[0]
+$hp.IsChecked = $true; Press $hp; $rg.IsChecked = $true; Press $rg; Wait-Ui 500
+$chip = Look-Of $hp
+Assert-That ((Ticking) -eq 3 -and $chip.Wash -eq 0.8 -and $chip.Halo -eq 1 -and $chip.Rim -eq [Windows.Media.Colors]::White -and $chip.Light.GradientStops[1].Color -eq [Windows.Media.Color]::FromArgb(0x11, 9, 9, 11) -and
+    $chip.Light.HasAnimatedProperties -and $create.IsEnabled) 'ticked chips shimmer with a faint dark tint on white, beside the selected row'
+Save-Shot '19-shimmer-selected'
+Press ($w.FindName('Reset')); Wait-Ui 400
+Assert-That ((Ticking) -eq 1 -and (Is-Quiet $hp) -and (Is-Quiet $rg)) 'unticked chips go quiet and stop'
+$list.UnselectAll(); Wait-Ui 400
+Assert-That ((Is-Quiet $row) -and (Ticking) -eq 0) 'deselecting fades the row back and stops its shimmer'
+$list.SelectedItem = $pick; Wait-Ui 400
+$old = Look-Of (Row-Of $pick)
+Assert-That ($old.Light.HasAnimatedProperties -and $old.Drift.HasAnimatedProperties -and (Ticking) -eq 1) 'the selected row shimmers before scrolling'
+$list.ScrollIntoView($list.Items[$list.Items.Count - 1]); Wait-Ui 500
+$shown = Realized
+Assert-That ($null -eq (Row-Of $pick) -and $shown.Count -gt 5 -and !($shown | Where-Object { !$_.IsSelected -and !(Is-Quiet $_) }) -and
+    !$old.Light.HasAnimatedProperties -and !$old.Drift.HasAnimatedProperties -and (Ticking) -eq 0) "scrolling the selected row away stops its light, leaves no reused row glowing and nothing ticking ($($shown.Count) rows on screen)"
+$list.ScrollIntoView($pick); Wait-Ui 500
+$row = Row-Of $pick; $l = Look-Of $row
+Assert-That ($l.Wash -eq 1 -and $l.Halo -eq 1 -and $l.X -eq 3 -and $l.Rim -eq $lock -and $l.Light.HasAnimatedProperties -and (Ticking) -eq 1 -and
+    @(Realized | Where-Object { !$_.IsSelected -and !(Is-Quiet $_) }).Count -eq 0) 'scrolling back lights and shimmers only the selected row again'
+$tweaks.IsChecked = $true; Wait-Ui 400
+Assert-That (!$l.Light.HasAnimatedProperties -and !$l.Drift.HasAnimatedProperties -and (Ticking) -eq 0 -and (Realized).Count -eq 0) 'switching tabs stops the lit row and leaves nothing ticking'
+$local.IsChecked = $true; Wait-Ui 400
+$animations.SetValue($null, [Func[bool]]{ $false })
+$list.SelectedItem = $pick
+$row = Row-Of $pick; $l = Look-Of $row
+Assert-That ($l.Wash -eq 1 -and $l.Band -eq 0 -and $l.Light.Opacity -eq 0.3 -and $l.Halo -eq 1 -and $l.Rim -eq $lock -and $l.X -eq 3 -and $l.Scale -eq 1 -and
+    !$l.Light.HasAnimatedProperties -and (Ticking) -eq 0) 'with Windows animations off a selected row shows a still light, rim and nudge at once'
+$list.UnselectAll()
+Assert-That ((Is-Quiet $row) -and (Ticking) -eq 0) 'with Windows animations off deselecting is instant too'
+$animations.SetValue($null, $windowsAnimations)
+In-Front $false
 $tweaks.IsChecked = $true
 Assert-That ($list.Items.Count -eq 0 -and $count.Text -eq '0 tweaks') 'My tweaks starts empty with only originals and Workshop downloads on disk'
 $local.IsChecked = $true
@@ -238,8 +321,11 @@ Assert-That ($list.Items.Count -eq 6 -and !($list.Items | Where-Object { !$_.Mad
 $list.SelectAll(); Wait-Ui 100
 Assert-That ($list.SelectedItems.Count -eq 6 -and $delete.Content -eq 'Delete 6 selected' -and $delete.IsEnabled -and $w.Tag -eq $open) 'select all keeps the original editor open'
 Save-Shot '14-selected'
-Press $delete; Wait-Ui 100; Save-Shot '15-confirm'
+Press $delete; $popping = $dialog.HasAnimatedProperties -and $dialog.Children[0].RenderTransform.HasAnimatedProperties; Wait-Ui 100; Save-Shot '15-confirm'
 Assert-That ($dialog.IsVisible -and !$w.FindName('Main').IsEnabled -and $question.Text -like '*6 copies*Windows Recycle Bin*' -and $names.Items.Contains($copies[0].Name) -and $names.Items[5] -eq 'and 1 more' -and $cancel.IsDefault -and !$confirm.IsDefault) 'one confirmation shows count, names, destination and defaults to Cancel'
+Wait-Ui 200
+Assert-That ($popping -eq [Windows.SystemParameters]::ClientAreaAnimation -and $dialog.Opacity -eq 1 -and $dialog.Children[0].RenderTransform.ScaleX -eq 1 -and
+    !$dialog.HasAnimatedProperties -and [Windows.Input.FocusManager]::GetFocusedElement($w) -eq $cancel) 'the confirmation pops in from 96% when Windows animations are on, lands at exactly full size, with Cancel focused'
 Press $cancel; Wait-Ui 100
 Assert-That (!$dialog.IsVisible -and $list.SelectedItems.Count -eq 6 -and @(Get-ChildItem -LiteralPath $bin).Count -eq 0 -and @(Get-ChildItem -LiteralPath $lib.ScenarioFolder -Filter "$query*").Count -eq 6) 'cancel keeps selection and all files'
 $null = $list.SelectedItems.Remove($copies[4]); $null = $list.SelectedItems.Remove($copies[5])

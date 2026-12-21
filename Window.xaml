@@ -23,6 +23,38 @@
       <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
 
+    <!-- Shimmer inside the outline of rows, buttons and chips. Look.cs gives each element its own copy and
+         animates only the copy's opacity and drift. White surfaces get a faint dark tint and a pure white band,
+         so the light still reads as lighter there. -->
+    <LinearGradientBrush x:Key="Wash" StartPoint="0,0" EndPoint="0,1">
+      <GradientStop Color="#52FFFFFF" Offset="0"/>
+      <GradientStop Color="#24FFFFFF" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="WashOnWhite" StartPoint="0,0" EndPoint="0,1">
+      <GradientStop Color="#0909090B" Offset="0"/>
+      <GradientStop Color="#1109090B" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Band" StartPoint="0,0.5" EndPoint="1,0.5" SpreadMethod="Repeat">
+      <LinearGradientBrush.RelativeTransform>
+        <TransformGroup><SkewTransform AngleX="-10" CenterY="0.5"/><TranslateTransform/></TransformGroup>
+      </LinearGradientBrush.RelativeTransform>
+      <GradientStop Color="#00FFFFFF" Offset="0.18"/>
+      <GradientStop Color="#0BFFFFFF" Offset="0.36"/>
+      <GradientStop Color="#1AFFFFFF" Offset="0.5"/>
+      <GradientStop Color="#0BFFFFFF" Offset="0.64"/>
+      <GradientStop Color="#00FFFFFF" Offset="0.82"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="BandOnWhite" StartPoint="0,0.5" EndPoint="1,0.5" SpreadMethod="Repeat">
+      <LinearGradientBrush.RelativeTransform>
+        <TransformGroup><SkewTransform AngleX="-10" CenterY="0.5"/><TranslateTransform/></TransformGroup>
+      </LinearGradientBrush.RelativeTransform>
+      <GradientStop Color="#00FFFFFF" Offset="0.22"/>
+      <GradientStop Color="#B3FFFFFF" Offset="0.42"/>
+      <GradientStop Color="#FFFFFFFF" Offset="0.5"/>
+      <GradientStop Color="#B3FFFFFF" Offset="0.58"/>
+      <GradientStop Color="#00FFFFFF" Offset="0.78"/>
+    </LinearGradientBrush>
+
     <Style TargetType="TextBox">
       <Setter Property="Padding" Value="10,8"/>
       <Setter Property="Foreground" Value="{StaticResource Ink}"/>
@@ -54,13 +86,18 @@
       <Setter Property="Foreground" Value="{StaticResource Ink}"/>
       <Setter Property="Template">
         <Setter.Value>
+          <!-- Look.cs drives the rim colour, the two light layers and the press/pop transforms. -->
           <ControlTemplate TargetType="Button">
-            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="Transparent" BorderThickness="1" CornerRadius="7" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
+            <Grid x:Name="root" RenderTransformOrigin="0.5,0.5">
+              <Grid.RenderTransform><TransformGroup><ScaleTransform/><TranslateTransform/></TransformGroup></Grid.RenderTransform>
+              <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="7"/>
+              <Border x:Name="wash" Background="{StaticResource Wash}" CornerRadius="7" Opacity="0" IsHitTestVisible="False"/>
+              <Border x:Name="band" Background="{StaticResource Band}" CornerRadius="7" Opacity="0" IsHitTestVisible="False"/>
+              <Border x:Name="rim" BorderBrush="#003F3F46" BorderThickness="1" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+            </Grid>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.82"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#8A8A92"/></Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.3"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -186,10 +223,18 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ToggleButton">
-            <Border x:Name="b" Background="{StaticResource Field}" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" Padding="7,4" Margin="0,2,4,2"><ContentPresenter/></Border>
+            <Grid x:Name="root" Margin="0,2,4,2" RenderTransformOrigin="0.5,0.5">
+              <Grid.RenderTransform><TransformGroup><ScaleTransform/><TranslateTransform/></TransformGroup></Grid.RenderTransform>
+              <Grid x:Name="halo" Opacity="0" IsHitTestVisible="False">
+                <Border Margin="-1" CornerRadius="7" BorderThickness="1" BorderBrush="#0FFFFFFF"/>
+                <Border Margin="-2" CornerRadius="8" BorderThickness="1" BorderBrush="#08FFFFFF"/>
+              </Grid>
+              <Border x:Name="b" Background="{StaticResource Field}" CornerRadius="6"/>
+              <Border x:Name="wash" Background="{StaticResource Wash}" CornerRadius="6" Opacity="0" IsHitTestVisible="False"/>
+              <Border x:Name="band" Background="{StaticResource Band}" CornerRadius="6" Opacity="0" IsHitTestVisible="False"/>
+              <Border x:Name="rim" BorderBrush="#003F3F46" BorderThickness="1" CornerRadius="6" Padding="7,4"><ContentPresenter/></Border>
+            </Grid>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#55555C"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#8A8A92"/></Trigger>
               <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="White"/><Setter Property="Foreground" Value="#090909"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -203,7 +248,17 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBoxItem">
-            <Border x:Name="b" Background="Transparent" CornerRadius="7" Padding="12,7" Margin="0,1,6,1"><ContentPresenter/></Border>
+            <Grid x:Name="root" Margin="0,1,6,1" RenderTransformOrigin="0.5,0.5">
+              <Grid.RenderTransform><TransformGroup><ScaleTransform/><TranslateTransform/></TransformGroup></Grid.RenderTransform>
+              <Grid x:Name="halo" Opacity="0" IsHitTestVisible="False">
+                <Border Margin="-1" CornerRadius="8" BorderThickness="1" BorderBrush="#0FFFFFFF"/>
+                <Border Margin="-2" CornerRadius="9" BorderThickness="1" BorderBrush="#08FFFFFF"/>
+              </Grid>
+              <Border x:Name="b" Background="Transparent" CornerRadius="7"/>
+              <Border x:Name="wash" Background="{StaticResource Wash}" CornerRadius="7" Opacity="0" IsHitTestVisible="False"/>
+              <Border x:Name="band" Background="{StaticResource Band}" CornerRadius="7" Opacity="0" IsHitTestVisible="False"/>
+              <Border x:Name="rim" BorderBrush="#003F3F46" BorderThickness="1" CornerRadius="7" Padding="11,6"><ContentPresenter/></Border>
+            </Grid>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#121214"/><Setter Property="Foreground" Value="White"/></Trigger>
               <Trigger Property="IsSelected" Value="True">
@@ -245,14 +300,15 @@
                   IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
           <TextBlock x:Name="Count" Foreground="{StaticResource Soft}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </DockPanel>
-        <ListBox x:Name="Scenarios" SelectionMode="Extended" Background="Transparent" BorderThickness="0" Padding="0" AutomationProperties.Name="Scenarios"
+        <ListBox x:Name="Scenarios" SelectionMode="Extended" Background="Transparent" BorderThickness="0" Padding="3,0" AutomationProperties.Name="Scenarios"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingStackPanel.IsVirtualizing="True" VirtualizingStackPanel.VirtualizationMode="Recycling">
-          <!-- Keep the list transparent while the confirmation disables the main window. -->
+          <!-- Keep the list transparent while the confirmation disables the main window.
+               The padding leaves room for a picked row's nudge, pop and halo, so nothing is cut off. -->
           <ListBox.Template>
             <ControlTemplate TargetType="ListBox">
               <ScrollViewer Focusable="False" CanContentScroll="True" Background="{TemplateBinding Background}"
                             HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                <ItemsPresenter/>
+                <ItemsPresenter Margin="{TemplateBinding Padding}"/>
               </ScrollViewer>
             </ControlTemplate>
           </ListBox.Template>
@@ -287,7 +343,10 @@
           <StackPanel>
             <TextBlock x:Name="NameLabel" Text="Name of your copy" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
             <DockPanel>
-              <Button x:Name="Create" DockPanel.Dock="Right" Content="Create copy" Margin="10,0,0,0" Padding="22,9" FontWeight="SemiBold" Background="White" Foreground="#090909" IsDefault="True"/>
+              <Button x:Name="Create" DockPanel.Dock="Right" Content="Create copy" Margin="10,0,0,0" Padding="22,9" FontWeight="SemiBold" Background="White" Foreground="#090909" IsDefault="True">
+                <!-- A soft white glow while pointed at. Look.cs fades its opacity in; the blur never changes. -->
+                <Button.Effect><DropShadowEffect Color="White" BlurRadius="16" ShadowDepth="0" Opacity="0"/></Button.Effect>
+              </Button>
               <TextBox x:Name="CopyName" MaxLength="100" AutomationProperties.Name="Name of your copy"/>
             </DockPanel>
             <Grid Margin="0,8,0,0">
@@ -359,52 +418,64 @@
         </Border>
       </DockPanel>
     </Grid>
+    <!-- Each dialog's first child is its card: it pops in from 96%. The shadow sits on a plain copy of the card's
+         shape behind it, so the text on the card keeps its sharp ClearType rendering. -->
     <Grid x:Name="UploadDialog" Visibility="Collapsed" Background="#99090909" KeyboardNavigation.TabNavigation="Cycle">
-      <Border Width="470" Style="{StaticResource CardBox}" HorizontalAlignment="Center" VerticalAlignment="Center">
-        <StackPanel>
-          <TextBlock x:Name="UploadHeading" Text="Upload to Steam" FontSize="16" FontWeight="SemiBold"/>
-          <TextBlock x:Name="UploadName" TextWrapping="Wrap" Margin="0,6,0,0"/>
-          <StackPanel x:Name="UploadOptions">
-            <TextBlock Text="Visibility" Style="{StaticResource Heading}" Margin="0,18,0,0"/>
-            <StackPanel Orientation="Horizontal">
-              <RadioButton x:Name="UploadPrivate" Content="Private (Hidden)" IsChecked="True"/>
-              <RadioButton x:Name="UploadFriends" Content="Friends-only"/>
-              <RadioButton x:Name="UploadPublic" Content="Public"/>
+      <Grid Width="470" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+        <Border CornerRadius="12" Background="{StaticResource Card}">
+          <Border.Effect><DropShadowEffect Color="Black" BlurRadius="16" ShadowDepth="6" Direction="270" Opacity="0.6"/></Border.Effect>
+        </Border>
+        <Border Style="{StaticResource CardBox}">
+          <StackPanel>
+            <TextBlock x:Name="UploadHeading" Text="Upload to Steam" FontSize="16" FontWeight="SemiBold"/>
+            <TextBlock x:Name="UploadName" TextWrapping="Wrap" Margin="0,6,0,0"/>
+            <StackPanel x:Name="UploadOptions">
+              <TextBlock Text="Visibility" Style="{StaticResource Heading}" Margin="0,18,0,0"/>
+              <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="UploadPrivate" Content="Private (Hidden)" IsChecked="True"/>
+                <RadioButton x:Name="UploadFriends" Content="Friends-only"/>
+                <RadioButton x:Name="UploadPublic" Content="Public"/>
+              </StackPanel>
+              <TextBlock Text="Description" Style="{StaticResource Heading}" Margin="0,16,0,6"/>
+              <ScrollViewer MaxHeight="144" VerticalScrollBarVisibility="Auto">
+                <TextBlock x:Name="UploadDescription" TextWrapping="Wrap" Foreground="{StaticResource Soft}"/>
+              </ScrollViewer>
             </StackPanel>
-            <TextBlock Text="Description" Style="{StaticResource Heading}" Margin="0,16,0,6"/>
-            <ScrollViewer MaxHeight="144" VerticalScrollBarVisibility="Auto">
-              <TextBlock x:Name="UploadDescription" TextWrapping="Wrap" Foreground="{StaticResource Soft}"/>
-            </ScrollViewer>
+            <TextBlock x:Name="UploadStatus" Margin="0,14,0,0" TextWrapping="Wrap" Foreground="{StaticResource Soft}" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock x:Name="UploadLinkError" Visibility="Collapsed" Text="Couldn't open the link. Check Steam and your default browser."
+                       TextWrapping="Wrap" Foreground="{StaticResource Soft}" AutomationProperties.LiveSetting="Polite"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+              <Button x:Name="CancelUpload" Content="Cancel" IsDefault="True"/>
+              <Button x:Name="ConfirmUpload" Content="Upload privately" Margin="8,0,0,0"/>
+              <Button x:Name="OpenAgreement" Content="Workshop agreement" Margin="8,0,0,0" Visibility="Collapsed"/>
+              <Button x:Name="OpenSteam" Content="Open in Steam" Margin="8,0,0,0" Visibility="Collapsed"/>
+            </StackPanel>
           </StackPanel>
-          <TextBlock x:Name="UploadStatus" Margin="0,14,0,0" TextWrapping="Wrap" Foreground="{StaticResource Soft}" AutomationProperties.LiveSetting="Polite"/>
-          <TextBlock x:Name="UploadLinkError" Visibility="Collapsed" Text="Couldn't open the link. Check Steam and your default browser."
-                     TextWrapping="Wrap" Foreground="{StaticResource Soft}" AutomationProperties.LiveSetting="Polite"/>
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-            <Button x:Name="CancelUpload" Content="Cancel" IsDefault="True"/>
-            <Button x:Name="ConfirmUpload" Content="Upload privately" Margin="8,0,0,0"/>
-            <Button x:Name="OpenAgreement" Content="Workshop agreement" Margin="8,0,0,0" Visibility="Collapsed"/>
-            <Button x:Name="OpenSteam" Content="Open in Steam" Margin="8,0,0,0" Visibility="Collapsed"/>
-          </StackPanel>
-        </StackPanel>
-      </Border>
+        </Border>
+      </Grid>
     </Grid>
     <Grid x:Name="DeleteDialog" Visibility="Collapsed" Background="#99090909" KeyboardNavigation.TabNavigation="Cycle">
-      <Border Width="420" Style="{StaticResource CardBox}" HorizontalAlignment="Center" VerticalAlignment="Center">
-        <StackPanel>
-          <TextBlock x:Name="DeleteQuestion" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
-          <ItemsControl x:Name="DeleteNames" Margin="0,12,0,18">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate>
-                <TextBlock Text="{Binding}" ToolTip="{Binding}" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Soft}" Margin="0,2"/>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="CancelDelete" Content="Cancel" IsDefault="True" Margin="0,0,8,0"/>
-            <Button x:Name="ConfirmDelete" Content="Move to Recycle Bin"/>
+      <Grid Width="420" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+        <Border CornerRadius="12" Background="{StaticResource Card}">
+          <Border.Effect><DropShadowEffect Color="Black" BlurRadius="16" ShadowDepth="6" Direction="270" Opacity="0.6"/></Border.Effect>
+        </Border>
+        <Border Style="{StaticResource CardBox}">
+          <StackPanel>
+            <TextBlock x:Name="DeleteQuestion" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <ItemsControl x:Name="DeleteNames" Margin="0,12,0,18">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding}" ToolTip="{Binding}" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Soft}" Margin="0,2"/>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+              <Button x:Name="CancelDelete" Content="Cancel" IsDefault="True" Margin="0,0,8,0"/>
+              <Button x:Name="ConfirmDelete" Content="Move to Recycle Bin"/>
+            </StackPanel>
           </StackPanel>
-        </StackPanel>
-      </Border>
+        </Border>
+      </Grid>
     </Grid>
   </Grid>
 </Window>

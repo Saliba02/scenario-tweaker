@@ -100,6 +100,7 @@ namespace ScenarioTweaker
         Rectangle ballBefore, ballAfter;
         readonly TranslateTransform moveBefore = new TranslateTransform(), moveAfter = new TranslateTransform();
         readonly System.Diagnostics.Stopwatch frameClock = new System.Diagnostics.Stopwatch();
+        readonly Motion motion;
 
         TextBox search, sizeBox, speedBox, copyName;
         ListBox list;
@@ -137,6 +138,7 @@ namespace ScenarioTweaker
             this.fetch = fetch;
             using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Window.xaml"))
                 Window = (Window)XamlReader.Load(s);
+            motion = new Motion(Window);
             search = Get<TextBox>("Search"); sizeBox = Get<TextBox>("SizeBox"); speedBox = Get<TextBox>("SpeedBox");
             copyName = Get<TextBox>("CopyName"); list = Get<ListBox>("Scenarios"); status = Get<TextBlock>("Status");
             sizeSlider = Get<Slider>("SizeSlider"); speedSlider = Get<Slider>("SpeedSlider"); create = Get<Button>("Create");
@@ -323,6 +325,7 @@ namespace ScenarioTweaker
             Get<ItemsControl>("DeleteNames").ItemsSource = names;
             Get<Grid>("Main").IsEnabled = false;
             Get<Grid>("DeleteDialog").Visibility = Visibility.Visible;
+            motion.PopIn(Get<Grid>("DeleteDialog"));
             Get<Button>("CancelDelete").Focus();
         }
 
@@ -447,6 +450,7 @@ namespace ScenarioTweaker
             Get<StackPanel>("Empty").Visibility = Visibility.Collapsed;
             Get<DockPanel>("Editor").Visibility = Visibility.Visible;
             Update();
+            motion.Settle(Get<DockPanel>("Editor"));
         }
 
         // Keeps a slider and its number box in step. The box can go past the slider's ends.
@@ -629,6 +633,7 @@ namespace ScenarioTweaker
             uploadResult = null;
             Get<Grid>("Main").IsEnabled = false;
             Get<Grid>("UploadDialog").Visibility = Visibility.Visible;
+            motion.PopIn(Get<Grid>("UploadDialog"));
             Get<TextBlock>("UploadHeading").Text = "Upload to Steam";
             Get<TextBlock>("UploadName").Text = item.Name;
             Get<TextBlock>("UploadLinkError").Visibility = Visibility.Collapsed;
@@ -748,11 +753,12 @@ namespace ScenarioTweaker
         }
 
         // Follows the screen's own refresh rate, and only while this window is the active one,
-        // so it never takes power away from KovaaK's.
+        // so it never takes power away from KovaaK's. The shimmer on rows, buttons and chips follows the same rule.
         void Run(bool on)
         {
             if (on == running) return;
             running = on;
+            motion.Active = on;
             frameClock.Restart();
             if (on) CompositionTarget.Rendering += Animate;
             else CompositionTarget.Rendering -= Animate;

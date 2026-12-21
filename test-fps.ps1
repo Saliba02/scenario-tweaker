@@ -18,8 +18,10 @@ Get-CimInstance Win32_VideoController | Where-Object CurrentRefreshRate | ForEac
 "drawing level: $([Windows.Media.RenderCapability]::Tier -shr 16) (2 = graphics card)"
 $v = New-Object ScenarioTweaker.MainView ([ScenarioTweaker.Library]::Find()); $w = $v.Window; $w.WindowStartupLocation = "Manual"; $w.Left = -6000; $w.ShowInTaskbar = $false; $w.ShowActivated = $false; $w.Show(); Wait-Ui 2000
 $w.FindName('Search').Text = 'smoothsphere'; Wait-Ui 200; $l = $w.FindName('Scenarios'); $l.SelectedItem = @($l.Items | Where-Object Name -eq 'Smoothsphere')[0]; Wait-Ui 300
-# The balls normally move only while the window is the active one; start them by hand.
+# The balls and the shimmer normally move only while the window is the active one; start them by hand.
 $v.GetType().GetMethod("Run", [Reflection.BindingFlags]"NonPublic,Instance").Invoke($v, @($true)) | Out-Null; Wait-Ui 800
+$m = $v.GetType().GetField("motion", [Reflection.BindingFlags]"NonPublic,Instance").GetValue($v)
+"shimmering while measured: $($m.GetType().GetProperty('Ticking', [Reflection.BindingFlags]'NonPublic,Instance').GetValue($m)) (the selected row)"
 [Meter]::Start(); Wait-Ui 4000
 $t = [Meter]::T; $gaps = for ($i = 1; $i -lt $t.Count; $i++) { $t[$i] - $t[$i - 1] }; $s = @($gaps | Sort-Object)
 "frames a second: $([Math]::Round(($t.Count - 1) * 1000 / ($t[$t.Count - 1] - $t[0]))), typical gap $([Math]::Round($s[[int]($s.Count / 2)], 2)) ms, slowest 1% $([Math]::Round($s[[int]($s.Count * 0.99)], 1)) ms"
