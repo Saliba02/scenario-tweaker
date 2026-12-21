@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -85,7 +86,7 @@ namespace ScenarioTweaker
         List<ScenarioInfo> all = new List<ScenarioInfo>();
         Scenario current;
         List<ScenarioInfo> found = new List<ScenarioInfo>();
-        int foundTotal, searchNumber, openNumber;
+        int foundTotal, searchNumber, openNumber, loadNumber;
         const int MostCopies = 60;
         ChipRow health, regen;
         bool nameIsMine, busy;
@@ -100,13 +101,19 @@ namespace ScenarioTweaker
         ListBox list;
         Slider sizeSlider, speedSlider;
         TextBlock status;
-        Button create;
+        Button create, delete;
+        CheckBox madeByTweaker;
+        List<ScenarioInfo> pendingDelete;
+        readonly Func<string, bool> recycle;
 
         T Get<T>(string name) where T : class { return (T)Window.FindName(name); }
 
-        public MainView(Library lib)
+        public MainView(Library lib) : this(lib, null) { }
+
+        public MainView(Library lib, Func<string, bool> recycle)
         {
             library = lib;
+            this.recycle = recycle;
             using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Window.xaml"))
                 Window = (Window)XamlReader.Load(s);
             search = Get<TextBox>("Search"); sizeBox = Get<TextBox>("SizeBox"); speedBox = Get<TextBox>("SpeedBox");
@@ -114,9 +121,20 @@ namespace ScenarioTweaker
             sizeSlider = Get<Slider>("SizeSlider"); speedSlider = Get<Slider>("SpeedSlider"); create = Get<Button>("Create");
 
             search.TextChanged += (s, e) => { if (IsOnline) SearchOnline(false); else Filter(); };
-            Get<RadioButton>("Local").Checked += (s, e) => { searchNumber++; Filter(); };
-            Get<RadioButton>("Online").Checked += (s, e) => SearchOnline(false);
-            list.SelectionChanged += (s, e) => { if (list.SelectedItem != null) Choose((ScenarioInfo)list.SelectedItem); };
+            madeByTweaker = Get<CheckBox>("MadeByTweaker");
+            madeByTweaker.Checked += (s, e) => { if (!IsOnline) Filter(); };
+            madeByTweaker.Unchecked += (s, e) => { if (!IsOnline) Filter(); };
+            Get<RadioButton>("Local").Checked += (s, e) => SwitchTab();
+            Get<RadioButton>("Online").Checked += (s, e) => SwitchTab();
+            list.SelectionChanged += (s, e) => SelectionChanged();
+            delete = Get<Button>("Delete");
+            delete.Click += (s, e) => AskDelete();
+            Get<Button>("CancelDelete").Click += (s, e) => CloseDelete();
+            Get<Button>("ConfirmDelete").Click += (s, e) => ConfirmDelete();
+            Window.PreviewKeyDown += (s, e) =>
+            {
+                if (e.Key == Key.Escape && pendingDelete != null) { e.Handled = true; CloseDelete(); }
+            };
             Connect(sizeSlider, sizeBox);
             Connect(speedSlider, speedBox);
             health = new ChipRow(Get<WrapPanel>("HealthChips"), Get<TextBox>("HealthOther"), "%", 1, 10000, Update, 20, 50, 80, 90, 110, 130, 150, 200, 300);
@@ -145,8 +163,11 @@ namespace ScenarioTweaker
         async void LoadList()
         {
             if (library == null) { AskForFolder(); return; }
+            int mine = ++loadNumber;
             Get<TextBlock>("Count").Text = "Reading your scenarios...";
-            all = await Task.Run(() => library.List());
+            var items = await Task.Run(() => library.List());
+            if (mine != loadNumber) return;
+            all = items;
             if (!IsOnline) Filter();
             if (current != null) return;
             if (all.Count == 0) Message("No scenarios found", "Download a scenario in KovaaK's, then press Refresh.", false);
@@ -154,6 +175,27 @@ namespace ScenarioTweaker
         }
 
         bool IsOnline { get { return Get<RadioButton>("Online").IsChecked == true; } }
+
+        void SwitchTab()
+        {
+            searchNumber++;
+            list.ItemsSource = null; // clear the selection before changing its mode
+            list.SelectionMode = IsOnline ? SelectionMode.Single : SelectionMode.Extended;
+            madeByTweaker.Visibility = delete.Visibility = IsOnline ? Visibility.Collapsed : Visibility.Visible;
+            Get<ScrollViewer>("DeleteReport").Visibility = Visibility.Collapsed;
+            if (IsOnline) SearchOnline(false); else Filter();
+        }
+
+        void SelectionChanged()
+        {
+            int count = list.SelectedItems.Count;
+            bool copies = !IsOnline && count > 0 && list.SelectedItems.Cast<ScenarioInfo>().All(x => x.MadeByTweaker);
+            delete.IsEnabled = copies;
+            delete.Content = count > 1 ? "Delete " + count + " selected" : "Delete";
+            delete.ToolTip = count > 0 && !copies ? "Only copies made with Scenario Tweaker can be deleted." : null;
+            Get<ScrollViewer>("DeleteReport").Visibility = Visibility.Collapsed;
+            if (count == 1) Choose((ScenarioInfo)list.SelectedItem);
+        }
 
         void ShowHint(string text)
         {
@@ -204,11 +246,71 @@ namespace ScenarioTweaker
             Get<Button>("Refresh").Content = "Refresh";
             Get<Button>("Refresh").IsEnabled = true;
             string[] words = search.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            var chosen = list.SelectedItem as ScenarioInfo;
-            var shown = all.Where(x => words.All(w => (x.Name + " " + x.Author).IndexOf(w, StringComparison.CurrentCultureIgnoreCase) >= 0)).ToList();
+            var chosen = list.SelectedItems.Count == 1 ? list.SelectedItem as ScenarioInfo : null;
+            // WPF can retain just one member of a filtered batch and open it as a new selection.
+            if (list.SelectedItems.Count > 1) list.UnselectAll();
+            var shown = all.Where(x => (madeByTweaker.IsChecked != true || x.MadeByTweaker) &&
+                words.All(w => (x.Name + " " + x.Author).IndexOf(w, StringComparison.CurrentCultureIgnoreCase) >= 0)).ToList();
             list.ItemsSource = shown;
             if (chosen != null) list.SelectedItem = shown.FirstOrDefault(x => x.Path == chosen.Path);
             Get<TextBlock>("Count").Text = shown.Count == all.Count ? all.Count + " scenarios" : shown.Count + " of " + all.Count + " scenarios";
+        }
+
+        void AskDelete()
+        {
+            if (IsOnline || !delete.IsEnabled || pendingDelete != null) return;
+            pendingDelete = list.SelectedItems.Cast<ScenarioInfo>().ToList();
+            int count = pendingDelete.Count;
+            Get<TextBlock>("DeleteQuestion").Text = "Move " + count + (count == 1 ? " copy" : " copies") + " to the Windows Recycle Bin?";
+            var names = pendingDelete.Take(5).Select(x => x.Name).ToList();
+            if (count > 5) names.Add("and " + (count - 5) + " more");
+            Get<ItemsControl>("DeleteNames").ItemsSource = names;
+            Get<Grid>("Main").IsEnabled = false;
+            Get<Grid>("DeleteDialog").Visibility = Visibility.Visible;
+            Get<Button>("CancelDelete").Focus();
+        }
+
+        void CloseDelete()
+        {
+            pendingDelete = null;
+            Get<Grid>("DeleteDialog").Visibility = Visibility.Collapsed;
+            Get<Grid>("Main").IsEnabled = true;
+            list.Focus();
+        }
+
+        async void ConfirmDelete()
+        {
+            if (pendingDelete == null || IsOnline) return;
+            var selected = pendingDelete;
+            pendingDelete = null;
+            Get<Grid>("DeleteDialog").Visibility = Visibility.Collapsed;
+            int mine = ++loadNumber;
+            var report = Get<ScrollViewer>("DeleteReport");
+            var text = Get<TextBlock>("DeleteStatus");
+            text.Text = "Moving copies to the Recycle Bin...";
+            report.Visibility = Visibility.Visible;
+            try
+            {
+                // Shell operations run on the window's STA thread. Keep input disabled
+                // until the list is fresh, including while Windows processes messages.
+                await Task.Yield();
+                var results = library.Delete(selected, recycle);
+                if (results.Any(r => r.Recycled && string.Equals(Window.Tag as string, r.Item.Path, StringComparison.OrdinalIgnoreCase)))
+                    ShowMessage("Pick a scenario", "Choose one on the left, then make its targets bigger, smaller, faster or slower.");
+                list.UnselectAll();
+                var items = await Task.Run(() => library.List());
+                if (mine != loadNumber) return;
+                all = items;
+                Filter();
+                if (current != null) Update();
+                var skipped = results.Where(r => !r.Recycled).ToList();
+                text.Text = "Moved " + (results.Count - skipped.Count) + " to the Recycle Bin.";
+                if (skipped.Count > 0)
+                    text.Text += " Skipped " + skipped.Count + ".\n" + string.Join("\n", skipped.Select(r => r.Item.Name + " - " + r.Problem));
+                report.ScrollToTop();
+                report.Visibility = Visibility.Visible;
+            }
+            finally { CloseDelete(); }
         }
 
         void Message(string title, string text, bool folder)
@@ -423,8 +525,7 @@ namespace ScenarioTweaker
                 if (trouble != null) break;
                 try
                 {
-                    string path = library.Save(p.Name, current.Build(p.Name, p.Change, Picked()));
-                    all.Add(new ScenarioInfo { Path = path, Name = p.Name, Author = current.Author, IsMine = true });
+                    all.Add(library.SaveCopy(current, p.Name, p.Change, Picked()));
                     made++;
                 }
                 catch (UnauthorizedAccessException) { trouble = "Windows didn't let the app save into the KovaaK's folder."; break; }

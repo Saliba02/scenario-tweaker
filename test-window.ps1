@@ -21,16 +21,26 @@ function Save-Shot($name) {
     $s = [IO.File]::Create("$Shots\$name.png"); $p.Save($s); $s.Close()
 }
 function Press($b) { $b.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+function Wait-For($test, $s) { $c = [Diagnostics.Stopwatch]::StartNew(); while (-not (& $test) -and $c.Elapsed.TotalSeconds -lt $s) { Wait-Ui 100 } }
 
 # Real clicks happen on the window's own thread; make this script's clicks do the same.
 [Threading.SynchronizationContext]::SetSynchronizationContext((New-Object Windows.Threading.DispatcherSynchronizationContext ([Windows.Threading.Dispatcher]::CurrentDispatcher)))
 $real = [ScenarioTweaker.Library]::Find()
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('stw-' + [guid]::NewGuid())
 $lib = New-Object ScenarioTweaker.Library $tmp
-$null = New-Item -ItemType Directory -Force $lib.ScenarioFolder, $lib.WorkshopFolder
+$bin = Join-Path $tmp 'mock-bin'
+try {
+$null = New-Item -ItemType Directory -Force $lib.ScenarioFolder, $lib.WorkshopFolder, $bin
 Get-ChildItem $real.WorkshopFolder -Recurse -File -Filter *.sce | Where-Object Name -ne "Smoothsphere Viscose Easier.sce" | ForEach-Object { Copy-Item -LiteralPath $_.FullName "$($lib.WorkshopFolder)\$($_.Directory.Name)-$($_.Name)" }
 
-$view = New-Object ScenarioTweaker.MainView $lib
+$script:unavailable = $null
+$view = [ScenarioTweaker.MainView]::new($lib, [Func[string,bool]]{
+    param($path)
+    if ([IO.Path]::GetDirectoryName($path) -ne $lib.ScenarioFolder) { throw 'Expected a practice copy.' }
+    if ($path -eq $script:unavailable) { return $false }
+    [IO.File]::Move($path, (Join-Path $bin ([IO.Path]::GetFileName($path))))
+    return $true
+})
 $w = $view.Window; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.Top = 0; $w.ShowActivated = $false; $w.ShowInTaskbar = $false
 $w.Show(); Wait-Ui 2500
 Save-Shot '1-start'
@@ -76,13 +86,56 @@ $w.FindName("RegenOther").Text = "abc"; Wait-Ui 100; Assert-That (-not $create.I
 Press ($w.FindName("Reset")); Wait-Ui 100; Assert-That ($create.Content -eq "Create copy" -and -not $create.IsEnabled) "reset clears the ticks"
 foreach ($v in "20%","50%","80%","90%","110%","130%","150%") { Tick "HealthChips" $v }; foreach ($v in "10%","20%","30%","40%","50%","60%","70%","80%","90%") { Tick "RegenChips" $v }
 Assert-That (-not $create.IsEnabled) "too many: $($status.Text)"; Press ($w.FindName("Reset"))
+
+# Exercise the real list, confirmation and refresh. Only the bin is simulated.
+$filter = $w.FindName('MadeByTweaker'); $delete = $w.FindName('Delete'); $report = $w.FindName('DeleteStatus')
+$editor = $w.FindName('Editor'); $dialog = $w.FindName('DeleteDialog'); $question = $w.FindName('DeleteQuestion')
+$names = $w.FindName('DeleteNames'); $cancel = $w.FindName('CancelDelete'); $confirm = $w.FindName('ConfirmDelete')
+function Confirm-Selection {
+    Press $confirm
+    Wait-For { $w.FindName('Main').IsEnabled } 10
+    Assert-That ($dialog.Visibility -eq 'Collapsed' -and $w.FindName('DeleteReport').IsVisible) $report.Text
+}
+$query = 'tamTargetSwitch Smooth Easy'
+Open-Local $query
+$open = $w.Tag
+$copies = @($list.Items | Where-Object MadeByTweaker)
+Assert-That ($list.SelectionMode -eq 'Extended' -and $copies.Count -eq 6 -and $list.SelectedItem.Path -eq $open -and !$delete.IsEnabled) 'local single selection opens original, new copies recognized immediately'
+$null = $list.SelectedItems.Add($copies[0])
+Assert-That ($list.SelectedItems.Count -eq 2 -and !$delete.IsEnabled -and $delete.ToolTip -like '*Only copies made with Scenario Tweaker*' -and [Windows.Controls.ToolTipService]::GetShowOnDisabled($delete)) 'mixed selection cannot delete and explains why'
+$filter.IsChecked = $true
+Assert-That ($list.Items.Count -eq 6 -and !($list.Items | Where-Object { !$_.MadeByTweaker }) -and !$delete.IsEnabled) 'Made by Tweaker combines with search and no selection disables Delete'
+$list.SelectAll(); Wait-Ui 100
+Assert-That ($list.SelectedItems.Count -eq 6 -and $delete.Content -eq 'Delete 6 selected' -and $delete.IsEnabled -and $w.Tag -eq $open) 'select all keeps the original editor open'
+Save-Shot '14-selected'
+Press $delete; Wait-Ui 100; Save-Shot '15-confirm'
+Assert-That ($dialog.IsVisible -and !$w.FindName('Main').IsEnabled -and $question.Text -like '*6 copies*Windows Recycle Bin*' -and $names.Items.Contains($copies[0].Name) -and $names.Items[5] -eq 'and 1 more' -and $cancel.IsDefault -and !$confirm.IsDefault) 'one confirmation shows count, names, destination and defaults to Cancel'
+Press $cancel; Wait-Ui 100
+Assert-That (!$dialog.IsVisible -and $list.SelectedItems.Count -eq 6 -and @(Get-ChildItem -LiteralPath $bin).Count -eq 0 -and @(Get-ChildItem -LiteralPath $lib.ScenarioFolder -Filter "$query*").Count -eq 6) 'cancel keeps selection and all files'
+$null = $list.SelectedItems.Remove($copies[4]); $null = $list.SelectedItems.Remove($copies[5])
+$name.Text = 'My draft'
+Press $delete; Confirm-Selection
+Assert-That ($list.Items.Count -eq 2 -and $filter.IsChecked -and $w.FindName('Search').Text -eq $query -and $report.Text -like 'Moved 4*' -and $editor.IsVisible -and $w.Tag -eq $open -and $name.Text -eq 'My draft') 'confirmed batch refreshes search and filter, preserves the unrelated editor and draft'
+$list.SelectedIndex = 0
+$script:unavailable = $list.SelectedItem.Path
+Assert-That ($w.Tag -eq $script:unavailable -and $delete.Content -eq 'Delete' -and $delete.IsEnabled) 'one copy opens and enables Delete'
+$null = $list.SelectedItems.Add($list.Items[1])
+Press $delete; Confirm-Selection
+Assert-That ($list.Items.Count -eq 1 -and $report.Text -like 'Moved 1*Skipped 1*' -and $report.Text.Contains($list.Items[0].Name) -and $w.Tag -eq $script:unavailable -and $editor.IsVisible) 'partial result names the skipped copy and keeps its editor open'
+$script:unavailable = $null
+$list.SelectedIndex = 0; Press $delete
+Assert-That ($question.Text -like '*1 copy*Windows Recycle Bin*' -and $names.Items.Count -eq 1 -and $names.Items[0] -eq $list.Items[0].Name) 'single confirmation identifies the copy'
+Confirm-Selection
+$current = $view.GetType().GetField('current', 'Instance,NonPublic').GetValue($view)
+Assert-That ($list.Items.Count -eq 0 -and $null -eq $current -and $null -eq $w.Tag -and !$editor.IsVisible -and $w.FindName('EmptyTitle').Text -eq 'Pick a scenario' -and $w.FindName('Empty').IsVisible -and @(Get-ChildItem -LiteralPath $bin).Count -eq 6) 'recycling the open copy clears the editor and shows Pick a scenario'
+$filter.IsChecked = $false
 Open-Local "Whisphere"; Assert-That (-not $w.FindName("HealthChips").IsEnabled) "invincible: $($w.FindName("Note").Text)"; Save-Shot "13-immortal"
 $w.Width = 1100; $w.Height = 760; Open-Local "1w3ts reload"; Tick "HealthChips" "200%"; Save-Shot "12-small"; Tick "HealthChips" "200%"
 # Online: the practice folder has no Smoothsphere Viscose Easier, so the app must ask Steam for it.
 # (It is already on this PC, so Steam downloads nothing new.)
-function Wait-For($test, $s) { $c = [Diagnostics.Stopwatch]::StartNew(); while (-not (& $test) -and $c.Elapsed.TotalSeconds -lt $s) { Wait-Ui 100 } }
 $w.Width = 1040; $w.Height = 720
-$w.FindName("Search").Text = ""; $w.FindName("Online").IsChecked = $true
+$w.FindName("Search").Text = ""; $list.SelectAll(); $w.FindName("Online").IsChecked = $true
+Assert-That ($list.SelectionMode -eq 'Single' -and $list.SelectedItems.Count -eq 0 -and !$filter.IsVisible -and !$delete.IsVisible -and !$report.IsVisible) 'Online clears multi-selection, hides local controls and enforces single selection'
 Wait-For { $list.Items.Count -gt 0 } 20
 Assert-That ($list.Items.Count -eq 50) "online list shows the most played ($($w.FindName("Count").Text))"
 Press ($w.FindName("Refresh")); Wait-For { $list.Items.Count -gt 50 } 20
@@ -106,6 +159,12 @@ $w.FindName("Search").Text = "zzqqxxzzqq"; Wait-Ui 600; Wait-For { $w.FindName("
 Assert-That ($w.FindName("Count").Text -eq "Nothing found") "says when nothing is found"
 $w.FindName("Search").Text = ""; $w.FindName("Local").IsChecked = $true; Wait-Ui 600
 Assert-That ($list.Items.Count -gt 300 -and $w.FindName("Refresh").Content -eq "Refresh") "back to this PC"
+Assert-That ($list.SelectionMode -eq 'Extended' -and $filter.IsVisible -and $delete.IsVisible -and !$delete.IsEnabled) 'Local restores multi-selection and delete controls'
 $w.Close()
 $w2 = [ScenarioTweaker.MainView]::new($null).Window; $w = $w2; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.ShowActivated = $false; $w.Show(); Wait-Ui 400; Save-Shot '7-notfound'; $w.Close()
+}
+finally {
+    if ($w -and $w.IsVisible) { $w.Close() }
+    if ([IO.Directory]::Exists($tmp)) { [IO.Directory]::Delete($tmp, $true) }
+}
 if ($fails) { Write-Output "$fails checks failed"; exit 1 } else { Write-Output 'All checks passed' }

@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -17,6 +19,8 @@ namespace ScenarioTweaker
         public string Name { get; set; }
         public string Author { get; set; }
         public bool IsMine { get; set; }
+        public bool MadeByTweaker { get; internal set; }
+        internal byte[] Fingerprint;
         public long Plays { get; set; }
         public int OnlineId { get; set; }   // 0 for scenarios that are on this PC
         public string Detail
@@ -97,6 +101,8 @@ namespace ScenarioTweaker
         public double ShotGap { get; private set; }     // seconds between shots
         public bool HoldToFire { get; private set; }
         public bool WasWrapped { get; private set; }
+        const string CreditEnding = ", made with Scenario Tweaker)";
+        public bool MadeByTweaker { get; private set; }
 
         public static Scenario Load(string path) { return new Scenario(File.ReadAllBytes(path)); }
 
@@ -108,6 +114,10 @@ namespace ScenarioTweaker
             string head = Head(text);
             Name = Readable(Value(head, "Name"));
             Author = Readable(Value(head, "AuthorsTag"));
+            string description = Value(head, "Description");
+            MadeByTweaker = description.EndsWith(CreditEnding, StringComparison.Ordinal) &&
+                Regex.IsMatch(description.Substring(0, description.Length - CreditEnding.Length),
+                    @"\(Edited copy of "".+""(?: by .+)?\z");
             if (Name.Length == 0) throw new InvalidDataException("This file has no scenario name in it.");
             Targets = FindTargets(head);
             CanKill = !string.Equals(Value(head, "InvincibleBots"), "true", StringComparison.OrdinalIgnoreCase);
@@ -291,9 +301,16 @@ namespace ScenarioTweaker
             result = Dashes(result, picked, change.Speed);
             string head = Head(text), body = result.Substring(head.Length);
             string credit = " (Edited copy of \"" + Value(head, "Name") + "\"" +
-                (Value(head, "AuthorsTag").Length > 0 ? " by " + Value(head, "AuthorsTag") : "") + ", made with Scenario Tweaker)";
+                (Value(head, "AuthorsTag").Length > 0 ? " by " + Value(head, "AuthorsTag") : "") + CreditEnding;
             head = new Regex(@"(?m)^(" + Bom + @")?Name=[^\r\n]*").Replace(head, m => m.Groups[1].Value + "Name=" + newName, 1);
-            head = new Regex(@"(?m)^(Description=[^\r\n]*)").Replace(head, m => m.Value + credit, 1);
+            var description = new Regex(@"(?m)^(?:" + Bom + @")?Description=[^\r\n]*");
+            if (description.IsMatch(head)) head = description.Replace(head, m => m.Value + credit, 1);
+            else
+            {
+                string newline = head.Contains("\r\n") ? "\r\n" : "\n";
+                if (!head.EndsWith("\n")) head += newline;
+                head += "Description=" + credit.TrimStart() + newline;
+            }
             return Bytes.GetBytes(head + body);
         }
 
@@ -318,6 +335,14 @@ namespace ScenarioTweaker
         static string Short(double d) { return Math.Round(d, 1).ToString("0.#", Inv); }
 
         static string Percent(double d) { return Math.Round(Math.Abs(d - 1) * 100, 1).ToString("0.#", Inv) + "%"; }
+    }
+
+    public class DeleteResult
+    {
+        public ScenarioInfo Item { get; internal set; }
+        public string Problem { get; internal set; }
+        public bool Recycled { get { return Problem == null; } }
+        internal IShellItem BinItem;
     }
 
     // Where KovaaK's lives, and the only place this app ever writes to.
@@ -371,21 +396,61 @@ namespace ScenarioTweaker
             }
         }
 
+        // Never follow a link into another library or back into the same folder.
+        static IEnumerable<string> ScenarioFiles(string root)
+        {
+            var pending = new Stack<DirectoryInfo>();
+            pending.Push(new DirectoryInfo(root));
+            while (pending.Count > 0)
+            {
+                var folder = pending.Pop();
+                FileSystemInfo[] entries;
+                try
+                {
+                    if (!folder.Exists || (folder.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    entries = folder.GetFileSystemInfos();
+                }
+                catch (UnauthorizedAccessException) { continue; }
+                catch (IOException) { continue; }
+                foreach (var entry in entries)
+                {
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    if (entry is DirectoryInfo) pending.Push((DirectoryInfo)entry);
+                    else if (entry.Extension.Equals(".sce", StringComparison.OrdinalIgnoreCase)) yield return entry.FullName;
+                }
+            }
+        }
+
+        static byte[] Fingerprint(byte[] bytes)
+        {
+            using (var hash = SHA256.Create()) return hash.ComputeHash(bytes);
+        }
+
+        static ScenarioInfo CopyInfo(string path, string name, string author, byte[] bytes)
+        {
+            return new ScenarioInfo { Path = path, Name = name, Author = author, IsMine = true,
+                MadeByTweaker = true, Fingerprint = Fingerprint(bytes) };
+        }
+
         public List<ScenarioInfo> List()
         {
             var all = new List<ScenarioInfo>();
             foreach (string folder in new[] { ScenarioFolder, WorkshopFolder })
             {
-                if (!Directory.Exists(folder)) continue;
-                foreach (string file in Directory.EnumerateFiles(folder, "*.sce", SearchOption.AllDirectories))
+                foreach (string file in ScenarioFiles(folder))
                 {
                     try
                     {
-                        Scenario s = Scenario.Load(file);
-                        all.Add(new ScenarioInfo { Path = file, Name = s.Name, Author = s.Author, IsMine = folder == ScenarioFolder });
+                        byte[] bytes = File.ReadAllBytes(file);
+                        var s = new Scenario(bytes);
+                        bool local = folder == ScenarioFolder;
+                        if (local && s.MadeByTweaker && SafePath(file) != null)
+                            all.Add(CopyInfo(file, s.Name, s.Author, bytes));
+                        else all.Add(new ScenarioInfo { Path = file, Name = s.Name, Author = s.Author, IsMine = local });
                     }
                     catch (InvalidDataException) { }
                     catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
                 }
             }
             return all.OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
@@ -415,5 +480,198 @@ namespace ScenarioTweaker
             using (var f = new FileStream(path, FileMode.CreateNew, FileAccess.Write)) f.Write(content, 0, content.Length);
             return path;
         }
+
+        public ScenarioInfo SaveCopy(Scenario source, string name, Change change, IEnumerable<Target> picked)
+        {
+            byte[] bytes = source.Build(name, change, picked);
+            return CopyInfo(Save(name, bytes), name, source.Author, bytes);
+        }
+
+        string SafePath(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !Regex.IsMatch(path, @"^[A-Za-z]:[\\/]") || path.IndexOf(':', 2) >= 0)
+                return null;
+            string full = Path.GetFullPath(path);
+            string root = Path.GetFullPath(ScenarioFolder).TrimEnd('\\') + "\\";
+            // Reject traversal even if the normalized destination ends up back inside.
+            if (!full.Equals(path.Replace('/', '\\'), StringComparison.OrdinalIgnoreCase) ||
+                !full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ||
+                !Path.GetExtension(full).Equals(".sce", StringComparison.OrdinalIgnoreCase) ||
+                full.IndexOf(@"\workshop\content\", StringComparison.OrdinalIgnoreCase) >= 0) return null;
+
+            if ((File.GetAttributes(full) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return null;
+            for (var dir = Directory.GetParent(full); dir != null; dir = dir.Parent)
+                if ((File.GetAttributes(dir.FullName) & FileAttributes.ReparsePoint) != 0) return null;
+            return full;
+        }
+
+        // Even a different Tweaker copy at the same path isn't the one the person selected.
+        static bool Unchanged(ScenarioInfo item, string path)
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            return new Scenario(bytes).MadeByTweaker && Fingerprint(bytes).SequenceEqual(item.Fingerprint);
+        }
+
+        public List<DeleteResult> Delete(IEnumerable<ScenarioInfo> selected, Func<string, bool> recycle = null)
+        {
+            var results = new List<DeleteResult>();
+            foreach (var item in selected)
+            {
+                var result = new DeleteResult { Item = item };
+                results.Add(result);
+                try
+                {
+                    string path = item != null && item.IsMine && item.MadeByTweaker && item.OnlineId == 0
+                        ? SafePath(item.Path) : null;
+                    if (path == null) result.Problem = "Only local copies made with Scenario Tweaker can be deleted.";
+                    else if (!Unchanged(item, path)) result.Problem = "The file has changed.";
+                    else
+                    {
+                        bool moved;
+                        if (recycle != null) moved = recycle(path);
+                        else
+                        {
+                            result.BinItem = RecycleBin.Move(path, () => SafePath(path) != null && Unchanged(item, path));
+                            moved = result.BinItem != null;
+                        }
+                        if (!moved || File.Exists(path)) result.Problem = "Windows couldn't confirm the move to the Recycle Bin.";
+                    }
+                }
+                catch (FileNotFoundException) { result.Problem = "The file is missing."; }
+                catch (DirectoryNotFoundException) { result.Problem = "The folder is missing."; }
+                catch (UnauthorizedAccessException) { result.Problem = "Windows denied access."; }
+                catch (InvalidDataException) { result.Problem = "The file has changed."; }
+                catch (IOException) { result.Problem = "The file is in use or can't be read."; }
+                catch (Exception) { result.Problem = "Windows couldn't move the file to the Recycle Bin."; }
+            }
+            return results;
+        }
+    }
+
+    // One Shell operation per file. A veto or cancellation stops just that file.
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    sealed class RecycleBin : IFileOperationProgressSink
+    {
+        internal const uint FOF_NO_UI = 0x0614;
+        const uint FOF_NO_CONNECTED_ELEMENTS = 0x2000;
+        const uint FOFX_RECYCLEONDELETE = 0x00080000, TSF_DELETE_RECYCLE_IF_POSSIBLE = 0x80;
+        const int E_ABORT = unchecked((int)0x80004004);
+        readonly Func<bool> stillSafe;
+        IShellItem recycled;
+
+        internal RecycleBin(Func<bool> stillSafe) { this.stillSafe = stillSafe; }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        static extern void SHCreateItemFromParsingName(string path, IntPtr context, ref Guid iid, out IShellItem item);
+
+        internal static IShellItem Move(string path, Func<bool> stillSafe)
+        {
+            var sink = new RecycleBin(stillSafe);
+            var operation = (IFileOperation)new FileOperation();
+            IShellItem source = null;
+            try
+            {
+                Guid iid = typeof(IShellItem).GUID;
+                SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out source);
+                operation.SetOperationFlags(FOFX_RECYCLEONDELETE | FOF_NO_UI | FOF_NO_CONNECTED_ELEMENTS);
+                operation.DeleteItem(source, sink);
+                int hr = operation.PerformOperations();
+                bool aborted;
+                operation.GetAnyOperationsAborted(out aborted);
+                return hr >= 0 && !aborted ? sink.recycled : null;
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(operation);
+                if (source != null) Marshal.ReleaseComObject(source);
+            }
+        }
+
+        public int PreDeleteItem(uint flags, IntPtr item)
+        {
+            // Windows can drop the recycle flag if this item would be deleted permanently.
+            if ((flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) == 0) return E_ABORT;
+            try { return stillSafe() ? 0 : E_ABORT; }
+            catch (Exception) { return E_ABORT; }
+        }
+
+        public void PostDeleteItem(uint flags, IntPtr item, int hr, IShellItem binItem)
+        {
+            // A successful queue or even a missing source alone doesn't prove recycling.
+            recycled = hr >= 0 ? binItem : null;
+        }
+
+        public void StartOperations() { }
+        public void FinishOperations(int hr) { }
+        public void PreRenameItem(uint flags, IntPtr item, IntPtr name) { }
+        public void PostRenameItem(uint flags, IntPtr item, IntPtr name, int hr, IntPtr created) { }
+        public void PreMoveItem(uint flags, IntPtr item, IntPtr folder, IntPtr name) { }
+        public void PostMoveItem(uint flags, IntPtr item, IntPtr folder, IntPtr name, int hr, IntPtr created) { }
+        public void PreCopyItem(uint flags, IntPtr item, IntPtr folder, IntPtr name) { }
+        public void PostCopyItem(uint flags, IntPtr item, IntPtr folder, IntPtr name, int hr, IntPtr created) { }
+        public void PreNewItem(uint flags, IntPtr folder, IntPtr name) { }
+        public void PostNewItem(uint flags, IntPtr folder, IntPtr name, IntPtr template, uint attributes, int hr, IntPtr created) { }
+        public void UpdateProgress(uint total, uint done) { }
+        public void ResetTimer() { }
+        public void PauseTimer() { }
+        public void ResumeTimer() { }
+    }
+
+    // Shell interfaces in native method order. Keep the slots for unused operations.
+    [ComImport, Guid("3AD05575-8857-4850-9277-11B85BDB8E09")]
+    class FileOperation { }
+
+    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IShellItem
+    {
+        void BindToHandler(IntPtr context, ref Guid handler, ref Guid iid, out IntPtr result);
+        void GetParent(out IShellItem parent);
+        void GetDisplayName(uint kind, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+    }
+
+    [ComImport, Guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IFileOperation
+    {
+        void Advise(IFileOperationProgressSink sink, out uint cookie);
+        void Unadvise(uint cookie);
+        void SetOperationFlags(uint flags);
+        void SetProgressMessage(IntPtr message);
+        void SetProgressDialog(IntPtr dialog);
+        void SetProperties(IntPtr properties);
+        void SetOwnerWindow(IntPtr window);
+        void ApplyPropertiesToItem(IntPtr item);
+        void ApplyPropertiesToItems(IntPtr items);
+        void RenameItem(IntPtr item, IntPtr name, IntPtr sink);
+        void RenameItems(IntPtr items, IntPtr name);
+        void MoveItem(IntPtr item, IntPtr folder, IntPtr name, IntPtr sink);
+        void MoveItems(IntPtr items, IntPtr folder);
+        void CopyItem(IntPtr item, IntPtr folder, IntPtr name, IntPtr sink);
+        void CopyItems(IntPtr items, IntPtr folder);
+        void DeleteItem(IShellItem item, IFileOperationProgressSink sink);
+        void DeleteItems(IntPtr items);
+        void NewItem(IntPtr folder, uint attributes, IntPtr name, IntPtr template, IntPtr sink);
+        [PreserveSig] int PerformOperations();
+        void GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool aborted);
+    }
+
+    [ComVisible(true), Guid("04B0F1A7-9490-44BC-96E1-4296A31252E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IFileOperationProgressSink
+    {
+        void StartOperations();
+        void FinishOperations(int hr);
+        void PreRenameItem(uint flags, IntPtr item, IntPtr name);
+        void PostRenameItem(uint flags, IntPtr item, IntPtr name, int hr, IntPtr created);
+        void PreMoveItem(uint flags, IntPtr item, IntPtr folder, IntPtr name);
+        void PostMoveItem(uint flags, IntPtr item, IntPtr folder, IntPtr name, int hr, IntPtr created);
+        void PreCopyItem(uint flags, IntPtr item, IntPtr folder, IntPtr name);
+        void PostCopyItem(uint flags, IntPtr item, IntPtr folder, IntPtr name, int hr, IntPtr created);
+        [PreserveSig] int PreDeleteItem(uint flags, IntPtr item);
+        void PostDeleteItem(uint flags, IntPtr item, int hr, IShellItem binItem);
+        void PreNewItem(uint flags, IntPtr folder, IntPtr name);
+        void PostNewItem(uint flags, IntPtr folder, IntPtr name, IntPtr template, uint attributes, int hr, IntPtr created);
+        void UpdateProgress(uint total, uint done);
+        void ResetTimer();
+        void PauseTimer();
+        void ResumeTimer();
     }
 }

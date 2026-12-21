@@ -219,7 +219,7 @@
 
   <Grid>
     <Image x:Name="Art" Opacity="0.5" Width="620" Height="620" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-190,-120,0" IsHitTestVisible="False" Stretch="Fill"/>
-    <Grid Margin="26,22,26,22">
+    <Grid x:Name="Main" Margin="26,22,26,22">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="290"/><ColumnDefinition Width="30"/><ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
@@ -234,12 +234,27 @@
           <TextBox x:Name="Search" AutomationProperties.Name="Search scenarios"/>
           <TextBlock x:Name="SearchHint" Text="Search your scenarios" Foreground="{StaticResource Soft}" Margin="13,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
         </Grid>
-        <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" LastChildFill="False">
-          <TextBlock x:Name="Count" Foreground="{StaticResource Soft}" FontSize="12" VerticalAlignment="Center"/>
+        <CheckBox x:Name="MadeByTweaker" DockPanel.Dock="Top" Content="Made by Tweaker" FontSize="13" Margin="2,2,0,10"/>
+        <ScrollViewer x:Name="DeleteReport" DockPanel.Dock="Bottom" MaxHeight="96" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Margin="0,8,0,0">
+          <TextBlock x:Name="DeleteStatus" FontSize="12" Foreground="{StaticResource Soft}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        </ScrollViewer>
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
           <Button x:Name="Refresh" DockPanel.Dock="Right" Content="Refresh" Padding="10,5" FontSize="12"/>
+          <Button x:Name="Delete" DockPanel.Dock="Right" Content="Delete" Padding="10,5" FontSize="12" Margin="4,0,6,0"
+                  IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+          <TextBlock x:Name="Count" Foreground="{StaticResource Soft}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </DockPanel>
-        <ListBox x:Name="Scenarios" Background="Transparent" BorderThickness="0" Padding="0" AutomationProperties.Name="Scenarios"
+        <ListBox x:Name="Scenarios" SelectionMode="Extended" Background="Transparent" BorderThickness="0" Padding="0" AutomationProperties.Name="Scenarios"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingStackPanel.IsVirtualizing="True" VirtualizingStackPanel.VirtualizationMode="Recycling">
+          <!-- Keep the list transparent while the confirmation disables the main window. -->
+          <ListBox.Template>
+            <ControlTemplate TargetType="ListBox">
+              <ScrollViewer Focusable="False" CanContentScroll="True" Background="{TemplateBinding Background}"
+                            HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                <ItemsPresenter/>
+              </ScrollViewer>
+            </ControlTemplate>
+          </ListBox.Template>
           <ListBox.ItemTemplate>
             <DataTemplate>
               <StackPanel>
@@ -334,6 +349,24 @@
           </Grid>
         </Border>
       </DockPanel>
+    </Grid>
+    <Grid x:Name="DeleteDialog" Visibility="Collapsed" Background="#99090909" KeyboardNavigation.TabNavigation="Cycle">
+      <Border Width="420" Style="{StaticResource CardBox}" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel>
+          <TextBlock x:Name="DeleteQuestion" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <ItemsControl x:Name="DeleteNames" Margin="0,12,0,18">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding}" ToolTip="{Binding}" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Soft}" Margin="0,2"/>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="CancelDelete" Content="Cancel" IsDefault="True" Margin="0,0,8,0"/>
+            <Button x:Name="ConfirmDelete" Content="Move to Recycle Bin"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
     </Grid>
   </Grid>
 </Window>
