@@ -1,11 +1,259 @@
 # Checks the editing code against every scenario on this PC.
 # Only reads the KovaaK's folders; test copies go to a temporary folder.
-param([switch]$DeleteOnly)
+param([switch]$DeleteOnly, [switch]$UploadOnly, [switch]$UploadFixture)
 $ErrorActionPreference = 'Stop'
 $core = [IO.File]::ReadAllText("$PSScriptRoot\Core.cs")
 
 $fails = 0
 function Assert-That($ok, $what) { if (-not $ok) { $script:fails++; Write-Output "FAIL: $what" } }
+
+# Shared with the window test. Only the Steam boundary and the two search feeds are simulated.
+if ($UploadOnly -or $UploadFixture) {
+    Add-Type -AssemblyName PresentationCore, WindowsBase
+    $app = [Reflection.Assembly]::LoadFrom("$PSScriptRoot\Scenario Tweaker.exe")
+    function Add-TestCode([string]$code) {
+        $compiler = New-Object Microsoft.CSharp.CSharpCodeProvider
+        $parameters = New-Object CodeDom.Compiler.CompilerParameters
+        $parameters.GenerateInMemory = $true
+        $parameters.ReferencedAssemblies.AddRange([string[]]@($app.Location, 'System.dll', 'System.Core.dll', 'System.Xaml.dll',
+            [Windows.Media.Imaging.PngBitmapDecoder].Assembly.Location, [Windows.Point].Assembly.Location))
+        $compiled = $compiler.CompileAssemblyFromSource($parameters, $code)
+        if ($compiled.Errors.HasErrors) { throw (($compiled.Errors | ForEach-Object { "Line $($_.Line): $($_.ErrorText)" }) -join [Environment]::NewLine) }
+    }
+    Add-TestCode @'
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Collections.Generic;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using ScenarioTweaker;
+
+public class TestWorkshop : IWorkshop
+{
+    public const ulong Item = 42;
+    public string Mode, Title, Description, Tag, Content, Preview, Link;
+    public int Creates, Starts, Submits, Reads, Inits, Shutdowns, Requests, UploadPolls, Opened;
+    public WorkshopVisibility Visibility;
+    public byte[] Staged;
+    public bool ValidPackage;
+    public volatile bool Pause;
+    public Action OnSearch;
+    public List<string> Messages = new List<string>();
+
+    public WorkshopUpload Uploader() { return new WorkshopUpload(this, Online, Mode == "timeout" ? 0 : 240); }
+
+    public void Open(string url) { Link = url; Opened++; }
+    public Action<string> Opener() { return Open; }
+
+    public void Init(string game)
+    {
+        if (Mode == "init") throw new OnlineException("Offline");
+        Inits++;
+    }
+    public void Shutdown() { Shutdowns++; }
+
+    public TitlePage Online(string title, int page) { return Page("online", title, page); }
+    public TitlePage Search(string title, int page)
+    {
+        if (OnSearch != null) OnSearch();
+        return Page("steam", title, page);
+    }
+
+    TitlePage Page(string source, string title, int page)
+    {
+        Requests++;
+        if (Mode == source + "-fail") throw new IOException();
+        var result = new TitlePage { Total = 1 };
+        if (Mode == source + "-late") result.Total = 5;
+        if (Mode == "broad" || Mode == "incomplete" || Mode == "repeated") result.Total = 5000;
+        if (Mode == "incomplete" && page > 0) return result;
+        bool duplicate = Mode == source || (Mode == source + "-late" && page == 4);
+        result.Titles.Add(Mode == "repeated" ? 1UL : (ulong)page + 1, duplicate ? title.ToUpperInvariant() : title + " II");
+        return result;
+    }
+
+    public ulong CreateItem() { Creates++; return 11; }
+    public bool StartItemUpdate(ulong id) { Starts++; return id == Item && Mode != "start"; }
+    public bool SetTitle(string title) { Title = title; return Mode != "title"; }
+    public bool SetDescription(string text) { Description = text; return Mode != "description"; }
+    public bool SetVisibility(WorkshopVisibility value) { Visibility = value; return Mode != "visibility"; }
+    public bool SetTag(string tag) { Tag = tag; return Mode != "tag"; }
+    public bool SetContent(string folder) { Content = folder; return Mode != "content"; }
+    public bool SetPreview(string file)
+    {
+        Preview = file;
+        if (Mode == "exception") throw new IOException(file);
+        return Mode != "preview";
+    }
+
+    public ulong SubmitItemUpdate()
+    {
+        Submits++;
+        var root = Path.GetDirectoryName(Content);
+        var path = Directory.GetFileSystemEntries(Content).Single();
+        Staged = File.ReadAllBytes(path);
+        using (var stream = File.OpenRead(Preview))
+        {
+            var png = new PngBitmapDecoder(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+            var image = png.Frames.Single();
+            var pixels = new byte[512 * 512 * 4];
+            new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0).CopyPixels(pixels, 512 * 4, 0);
+            bool monochrome = true, dots = false;
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                if (pixels[i] != pixels[i+1] || pixels[i] != pixels[i+2] || pixels[i+3] != 255) monochrome = false;
+                if (pixels[i] > 80) dots = true;
+            }
+            ValidPackage = root.StartsWith(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase) &&
+                Directory.GetFileSystemEntries(root).Length == 2 && Path.GetFileName(Content) == "content" &&
+                Path.GetFileName(path) == Title + ".sce" && Preview == Path.Combine(root, "preview.png") &&
+                image.PixelWidth == 512 && image.PixelHeight == 512 && monochrome && dots && pixels[0] == 9;
+        }
+        return 12;
+    }
+
+    public void Progress(out ulong done, out ulong total) { done = UploadPolls == 0 || Pause ? 1UL : 4UL; total = 4; }
+
+    // Same callback bytes as SDK 1.47, including the two different offsets for the agreement flag.
+    public byte[] Poll(ulong call, int callback, int size)
+    {
+        bool create = call == 11;
+        if (create ? callback != 3403 || size != 24 : call != 12 || callback != 3404 || size != 16)
+            throw new Exception("Wrong callback.");
+        if (!create)
+        {
+            UploadPolls++;
+            if (Pause || UploadPolls == 1 || Mode == "timeout") return null;
+        }
+        var data = new byte[size];
+        data[0] = (byte)(Mode == (create ? "create-error" : "submit-error") ? 2 : 1);
+        data[create ? 16 : 4] = (byte)(Mode == (create ? "create-legal" : "submit-legal") ? 1 : 0);
+        BitConverter.GetBytes(!create && Mode == "submit-id" ? Item + 1 : Item).CopyTo(data, 8);
+        return data;
+    }
+
+    public WorkshopDetails Read(ulong id)
+    {
+        Reads++;
+        return new WorkshopDetails {
+            ItemId = Mode == "bad-id" ? id + 1 : id,
+            Title = Mode == "bad-title" ? "Other" : Title,
+            Visibility = Mode == "bad-visibility" ? WorkshopVisibility.Public : Visibility,
+            Tags = Mode == "bad-tag" ? "OtherScenario" : "Extra, " + Tag,
+            ContentBytes = Mode == "empty" ? 0 : Staged.Length,
+            PreviewBytes = Mode == "no-preview" ? 0 : 256,
+            HasPreview = Mode != "no-url"
+        };
+    }
+
+    public UploadResult Run(Library lib, ScenarioInfo copy, WorkshopVisibility visibility = WorkshopVisibility.Private)
+    {
+        var result = Uploader().Upload(lib, copy, visibility, Messages.Add);
+        Check(Creates <= 1 && Shutdowns == Inits && Submits <= Creates, "lifecycle");
+        if (Content != null) Check(!Directory.Exists(Path.GetDirectoryName(Content)), "temporary folder remains");
+        return result;
+    }
+
+    public static void Check(bool ok, string step)
+    {
+        if (!ok) throw new Exception("FAIL: " + step);
+    }
+
+    static void Refused(Library lib, ScenarioInfo copy, string step)
+    {
+        var steam = new TestWorkshop();
+        var result = steam.Run(lib, copy);
+        Check(result.Problem != null && result.ItemId == 0 && steam.Creates == 0 && steam.Requests == 0, step);
+    }
+
+    public static void CheckAll(Library lib)
+    {
+        var source = Encoding.UTF8.GetBytes("Name=Original\r\nAuthorsTag=Player\r\nDescription=Practice\r\nTimelimit=45\r\nTimescale=1.0\r\n");
+        string path = lib.Save("Original", source);
+        var copy = lib.SaveCopy(Scenario.Load(path), "My copy", new Change(), new Target[0]);
+        var expected = File.ReadAllBytes(copy.Path);
+        Directory.CreateDirectory(lib.WorkshopFolder);
+        string workshop = Path.Combine(lib.WorkshopFolder, "My copy.sce");
+        File.WriteAllBytes(workshop, expected);
+        var list = lib.List();
+        Refused(lib, list.Single(x => x.Name == "Original"), "original");
+        Refused(lib, list.Single(x => !x.IsMine), "Workshop download");
+        copy.OnlineId = 1;
+        Refused(lib, copy, "online");
+        copy.OnlineId = 0;
+        copy.IsMine = false;
+        Refused(lib, copy, "not local");
+        copy.IsMine = true;
+        string originalPath = copy.Path;
+        copy.Path = workshop;
+        Refused(lib, copy, "Workshop path with identical bytes");
+        copy.Path = Path.Combine(lib.ScenarioFolder, @"..\Scenarios\My copy.sce");
+        Refused(lib, copy, "traversal");
+        copy.Path = lib.Save("Other", expected);
+        Refused(lib, copy, "renamed file");
+        copy.Name = "Other";
+        Refused(lib, copy, "mismatched internal name");
+        copy.Name = "My copy";
+        copy.Path = originalPath;
+        File.AppendAllText(copy.Path, "Modified=1");
+        Refused(lib, copy, "changed fingerprint");
+        File.WriteAllBytes(copy.Path, expected);
+        var changed = new TestWorkshop { OnSearch = () => File.AppendAllText(copy.Path, "Changed=1") };
+        Check(changed.Run(lib, copy).Problem != null && changed.Creates == 0 && changed.Shutdowns == 1, "changed during search");
+        File.WriteAllBytes(copy.Path, expected);
+        Console.WriteLine("ok: only saved Tweaker copies, matching folder, filename, credit and fingerprint, rechecked after searches");
+
+        foreach (var mode in new[] { "online", "steam", "online-late", "steam-late", "online-fail", "steam-fail", "broad", "incomplete", "repeated", "init" })
+        {
+            var steam = new TestWorkshop { Mode = mode };
+            var result = steam.Run(lib, copy);
+            Check(result.Problem != null && steam.Creates == 0 && steam.Requests <= 10, mode);
+            if (mode.EndsWith("-late")) Check(steam.Requests >= 5 && result.Problem.Contains("already"), mode);
+        }
+        Console.WriteLine("ok: both sources block duplicates through page five, failed, incomplete, repeated and over-limit results create nothing");
+
+        foreach (var visibility in new[] { WorkshopVisibility.Private, WorkshopVisibility.FriendsOnly, WorkshopVisibility.Public })
+        {
+            var steam = new TestWorkshop();
+            var result = steam.Run(lib, list.Single(x => x.MadeByTweaker), visibility);
+            Check(result.Problem == null && !result.NeedsAgreement && result.ItemId == Item && steam.Inits == 1 &&
+                steam.Requests == 2 && steam.Creates == 1 && steam.Starts == 1 && steam.Submits == 1 && steam.Reads == 1, "full upload");
+            Check(steam.Title == "My copy" && steam.Tag == "Scenario" && steam.Visibility == visibility &&
+                steam.Description == "Practice (Edited copy of \"Original\" by Player, made with Scenario Tweaker)", "metadata");
+            Check(steam.ValidPackage && steam.Staged.SequenceEqual(expected) &&
+                Encoding.UTF8.GetString(steam.Staged).Contains("Timelimit=45\r\nTimescale=1.0"), "package");
+            Check(steam.Messages.SequenceEqual(new[] { "Checking name...", "Preparing files...", "Uploading...", "Uploading... 25%", "Uploading... 100%", "Verifying..." }), "progress");
+        }
+        Check((int)WorkshopVisibility.Private == 2 && (int)WorkshopVisibility.FriendsOnly == 1 && (int)WorkshopVisibility.Public == 0, "visibility mapping");
+        Console.WriteLine("ok: similar names allowed, three visibilities, credited metadata, byte-identical scenario, separate 512x512 monochrome PNG, progress and verification");
+
+        foreach (var mode in new[] { "create-error", "create-legal", "start", "title", "description", "visibility", "tag", "content", "preview", "exception",
+            "submit-legal", "timeout", "submit-error", "submit-id", "bad-id", "bad-title", "bad-visibility", "bad-tag", "empty", "no-preview", "no-url" })
+        {
+            var steam = new TestWorkshop { Mode = mode };
+            var result = steam.Run(lib, copy);
+            Check(result.Problem != null && !result.Problem.Contains(Path.GetTempPath()) && result.NeedsAgreement == mode.EndsWith("-legal") &&
+                result.ItemId == Item && result.ItemLink == "steam://url/CommunityFilePage/" + Item &&
+                steam.Creates == 1 && steam.Shutdowns == 1, mode);
+            bool verify = mode.StartsWith("bad-") || mode.StartsWith("no-") || mode == "empty";
+            Check(steam.Reads == (verify ? 1 : 0) && steam.Submits == (verify || mode.StartsWith("submit-") || mode == "timeout" ? 1 : 0), mode);
+            if (mode.StartsWith("create-")) Check(steam.Starts == 0, mode);
+            if (mode == "timeout") Check(result.Problem.Contains("too long"), mode);
+        }
+        Check(File.ReadAllBytes(path).SequenceEqual(source) && File.ReadAllBytes(copy.Path).SequenceEqual(expected), "saved files unchanged");
+        Console.WriteLine("ok: both agreement flags, failed setters, timeout, exceptions and bad readbacks keep one item link, clean up and shut down");
+    }
+}
+'@
+    if ($UploadFixture) { return }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('st-upload-' + [guid]::NewGuid())
+    try { [TestWorkshop]::CheckAll([ScenarioTweaker.Library]::new($tmp)) }
+    finally { if ([IO.Directory]::Exists($tmp)) { [IO.Directory]::Delete($tmp, $true) } }
+    Write-Output 'All checks passed'
+    exit 0
+}
 
 if ($DeleteOnly) {
     # Compile cleanup into this test only. The app has no permanent delete operation.

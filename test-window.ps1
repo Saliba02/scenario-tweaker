@@ -2,7 +2,7 @@
 param([string]$Shots = [IO.Path]::GetTempPath())
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
-$null = [Reflection.Assembly]::LoadFrom("$PSScriptRoot\Scenario Tweaker.exe")
+. "$PSScriptRoot\test.ps1" -UploadFixture
 $script:fails = 0
 function Assert-That($ok, $what) { if ($ok) { Write-Output "ok: $what" } else { $script:fails++; Write-Output "FAIL: $what" } }
 function Wait-Ui($ms) {
@@ -25,13 +25,92 @@ function Wait-For($test, $s) { $c = [Diagnostics.Stopwatch]::StartNew(); while (
 
 # Real clicks happen on the window's own thread; make this script's clicks do the same.
 [Threading.SynchronizationContext]::SetSynchronizationContext((New-Object Windows.Threading.DispatcherSynchronizationContext ([Windows.Threading.Dispatcher]::CurrentDispatcher)))
-$real = [ScenarioTweaker.Library]::Find()
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('stw-' + [guid]::NewGuid())
 $lib = New-Object ScenarioTweaker.Library $tmp
 $bin = Join-Path $tmp 'mock-bin'
 try {
 $null = New-Item -ItemType Directory -Force $lib.ScenarioFolder, $lib.WorkshopFolder, $bin
-Get-ChildItem $real.WorkshopFolder -Recurse -File -Filter *.sce | Where-Object Name -ne "Smoothsphere Viscose Easier.sce" | ForEach-Object { Copy-Item -LiteralPath $_.FullName "$($lib.WorkshopFolder)\$($_.Directory.Name)-$($_.Name)" }
+# Real scenario sections in an isolated library, independent of anyone's subscriptions.
+function Add-PracticeScenario($title, $folder = $lib.WorkshopFolder, $speed = '1500.0', $time = '60.0', $invincible = 'false', $targets = 1) {
+    $scenario = @"
+Name=$title
+AuthorsTag=Player
+Description=Track the target and keep your aim steady.
+Timelimit=$time
+Timescale=1.0
+PlayerCharacters=Player
+InvincibleBots=$invincible
+[Character Profile]
+Name=Player
+WeaponProfileNames=Rifle
+[Weapon Profile]
+Name=Rifle
+DamagePerShot=10
+TimeBetweenShots=0.1
+Category=FullyAuto
+"@
+    for ($i = 1; $i -le $targets; $i++) {
+        $scenario += @"
+
+[Bot Profile]
+CharacterProfile=Target $i
+[Character Profile]
+Name=Target $i
+MainBBType=Spheroid
+MainBBHeight=46.0
+MainBBRadius=23.0
+MaxSpeed=$speed
+MaxHealth=50.0
+HealthRegenPerSec=0.0
+"@
+    }
+    [IO.File]::WriteAllText((Join-Path $folder "$title.sce"), $scenario)
+}
+Add-PracticeScenario 'Smoothsphere'
+Add-PracticeScenario 'WhisphereRawControl 80' -targets 4
+Add-PracticeScenario '1wall6targets TE' -speed '0.0'
+Add-PracticeScenario 'tamTargetSwitch Smooth Easy' -time '45.599998'
+Add-PracticeScenario 'Whisphere' -invincible 'true'
+Add-PracticeScenario '1w3ts reload' -speed '0.0' -targets 3
+Add-PracticeScenario 'Local original' -folder $lib.ScenarioFolder
+foreach ($i in 1..300) { Add-PracticeScenario ('Practice {0:000}' -f $i) }
+Add-PracticeScenario 'Smoothsphere Viscose Easier' -folder $tmp
+
+# Supply rows at the HTTP boundary so the app still does the paging and multi-word filtering.
+Add-TestCode @'
+using System;
+using System.Linq;
+using ScenarioTweaker;
+
+public class PracticeOnline
+{
+    public string Download;
+    public bool Ready;
+    public int Fetches;
+    public Func<string, int, OnlinePage> Search { get { return (words, page) => OnlineList.Search(words, page, Ask); } }
+    public Func<string, ScenarioInfo, string> Fetch { get { return Get; } }
+
+    static OnlinePage Ask(string words, int page, int size)
+    {
+        var matches = new[] { "Smoothsphere Viscose Easier", "Smoothsphere", "Viscose", "SmoothBot Invincible Goated", "Goated", "SmoothBot" }
+            .Concat(Enumerable.Range(1, 120).Select(i => "Practice " + i.ToString("000")))
+            .Select((title, i) => new ScenarioInfo { OnlineId = i+1, Name = title, Author = "Player", Plays = 1000-i })
+            .Where(s => s.Name.IndexOf(words, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+        return new OnlinePage { Total = matches.Count, Items = matches.Skip(page * size).Take(size).ToList() };
+    }
+
+    string Get(string game, ScenarioInfo item)
+    {
+        Fetches++;
+        if (!Ready) throw new OnlineException("The Steam part of KovaaK's is missing.");
+        if (item.Name != "Smoothsphere Viscose Easier" || item.OnlineId != 1) throw new OnlineException("Wrong item.");
+        return Download;
+    }
+}
+'@
+$online = [PracticeOnline]::new()
+$online.Download = Join-Path $tmp 'Smoothsphere Viscose Easier.sce'
+$steam = [TestWorkshop]::new()
 
 $script:unavailable = $null
 $view = [ScenarioTweaker.MainView]::new($lib, [Func[string,bool]]{
@@ -40,14 +119,25 @@ $view = [ScenarioTweaker.MainView]::new($lib, [Func[string,bool]]{
     if ($path -eq $script:unavailable) { return $false }
     [IO.File]::Move($path, (Join-Path $bin ([IO.Path]::GetFileName($path))))
     return $true
-})
+}, $steam.Uploader(), $steam.Opener(), $online.Search, $online.Fetch)
 $w = $view.Window; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.Top = 0; $w.ShowActivated = $false; $w.ShowInTaskbar = $false
 $w.Show(); Wait-Ui 2500
 Save-Shot '1-start'
 $list = $w.FindName('Scenarios'); $create = $w.FindName('Create'); $name = $w.FindName('CopyName'); $status = $w.FindName('Status')
+$upload = $w.FindName('Upload'); $shortcut = $w.FindName('UploadThis'); $panel = $w.FindName('UploadDialog')
+$submit = $w.FindName('ConfirmUpload'); $back = $w.FindName('CancelUpload'); $openSteam = $w.FindName('OpenSteam')
+$agreement = $w.FindName('OpenAgreement'); $message = $w.FindName('UploadStatus')
+function Press-Escape {
+    $key = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($w), 0, [Windows.Input.Key]::Escape)
+    $key.RoutedEvent = [Windows.Input.Keyboard]::PreviewKeyDownEvent
+    $w.RaiseEvent($key)
+}
 Assert-That ($list.Items.Count -gt 300) "list is filled ($($list.Items.Count))"
+$list.SelectedItem = @($list.Items | Where-Object Name -eq 'Local original')[0]
+Assert-That ($list.SelectedItem.IsMine -and !$upload.IsVisible -and !$shortcut.IsVisible) 'a local original has no upload action'
 $w.FindName('Search').Text = 'smoothsphere'; Wait-Ui 200
 $list.SelectedItem = @($list.Items | Where-Object Name -eq 'Smoothsphere')[0]; Wait-Ui 300
+Assert-That (!$list.SelectedItem.IsMine -and !$upload.IsVisible) 'a Workshop download has no upload action'
 Assert-That (-not $create.IsEnabled) 'nothing to create at 100%'
 $w.FindName('SizeSlider').Value = 151; $w.FindName('SpeedBox').Text = '80'; Wait-Ui 400
 Assert-That ($name.Text -eq 'Smoothsphere 50% Bigger 20% Slower') "suggested name: $($name.Text)"
@@ -59,14 +149,48 @@ Assert-That (Test-Path -LiteralPath $made) 'copy was saved'
 $t = [IO.File]::ReadAllText($made)
 Assert-That ($t -match 'MainBBRadius=34\.5' -and $t -match '(?m)^MaxSpeed=1200\.0' -and $t -match '(?m)^Timelimit=60\.0' -and $t -match '(?m)^Timescale=1\.0') 'size up, speed down, timer the same'
 Write-Output "status: $($status.Text)"
+Assert-That ($shortcut.IsVisible -and $shortcut.IsEnabled -and !$upload.IsVisible -and $list.SelectedItem.Name -eq 'Smoothsphere') 'one new copy has a shortcut beside the success message'
+Press $shortcut; Wait-Ui 150
+Assert-That ($panel.IsVisible -and !$w.FindName('Main').IsEnabled -and $w.FindName('UploadName').Text -ceq 'Smoothsphere 50% Bigger 20% Slower' -and
+    $w.FindName('UploadDescription') -is [Windows.Controls.TextBlock] -and $w.FindName('UploadDescription').Text -ceq 'Track the target and keep your aim steady. (Edited copy of "Smoothsphere" by Player, made with Scenario Tweaker)' -and
+    $w.FindName('UploadPrivate').IsChecked -and $submit.Content -eq 'Upload privately' -and $back.IsDefault -and !$submit.IsDefault) 'shortcut previews the saved scenario and credit, defaults to private and Cancel'
+Save-Shot '16-upload'
+$w.FindName('UploadFriends').IsChecked = $true
+Assert-That ($submit.Content -eq 'Upload for friends') 'friends-only label'
+$w.FindName('UploadPublic').IsChecked = $true
+Assert-That ($submit.Content -eq 'Upload publicly') 'public label'
+Press-Escape
+Assert-That (!$panel.IsVisible -and $steam.Inits -eq 0 -and $steam.Creates -eq 0) 'Escape cancels without contacting Steam'
+Press $shortcut
+Assert-That ($w.FindName('UploadPrivate').IsChecked -and $submit.Content -eq 'Upload privately') 'reopening restores Private'
+$steam.Pause = $true
+Press $submit; Press $submit
+Wait-For { $message.Text -like '*25%' } 5
+Press-Escape; Press $back
+Assert-That ($panel.IsVisible -and !$shortcut.IsEnabled -and !$back.IsEnabled -and !$submit.IsVisible -and $message.Text -like '*25%' -and $steam.Creates -eq 1) 'progress is visible, Escape and repeated clicks cannot interrupt or duplicate the upload'
+$steam.Pause = $false
+Wait-For { $back.IsEnabled } 5
+Assert-That ($openSteam.IsVisible -and !$agreement.IsVisible -and !$submit.IsVisible -and $message.Text -like '*online scores*Workshop version*local copy*' -and
+    $steam.Title -ceq 'Smoothsphere 50% Bigger 20% Slower' -and $steam.Visibility -eq 'Private' -and $steam.Reads -eq 1 -and $steam.Shutdowns -eq 1 -and
+    [IO.File]::ReadAllText($made) -ceq $t) 'verified upload keeps the saved copy and explains online scoring'
+Save-Shot '17-upload-done'
+Press $openSteam; Press $submit
+Assert-That ($steam.Opened -eq 1 -and $steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::Item) -and $steam.Creates -eq 1) 'opens the exact item through the injected link handler, no resubmit'
+Press $back
+Press $shortcut; Press $submit
+Assert-That ($panel.IsVisible -and $openSteam.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 1) 'reopening a private upload keeps its link without creating a duplicate'
+Press $back
 $w.FindName('SizeBox').Text = '150,5'; Wait-Ui 100; Assert-That ($name.Text -like '*50.5% Bigger*') 'accepts a comma in numbers'
+Assert-That (!$shortcut.IsVisible) 'editing clears the previous success shortcut'
 $w.FindName('SizeBox').Text = 'abc'; Wait-Ui 100; Assert-That (-not $create.IsEnabled) "bad number: $($status.Text)"
 $w.FindName('SizeBox').Text = '150'; Wait-Ui 100; Assert-That (-not $create.IsEnabled) "same name again: $($status.Text)"
 $name.Text = 'My own name'; $w.FindName('SizeBox').Text = '70'; Wait-Ui 100; Assert-That ($name.Text -eq 'My own name' -and $create.IsEnabled) 'keeps a name I typed'
 $w.FindName('Search').Text = 'WhisphereRawControl 80'; Wait-Ui 200; $list.SelectedIndex = 0; Wait-Ui 300
+Assert-That ($w.FindName('TargetsList').Items.Count -eq 4 -and $w.FindName('TargetsPanel').IsVisible) 'multiple targets open together'
 Save-Shot '4-many'
 $w.Width = 860; $w.Height = 640; Wait-Ui 300; Save-Shot '5-small'
 $w.FindName('Search').Text = '1wall6targets TE'; Wait-Ui 200; $list.SelectedIndex = 0; Wait-Ui 300
+Assert-That (!$w.FindName('SpeedBox').IsEnabled) 'static targets disable speed changes'
 Save-Shot '6-static'
 # HP and regen: tick values, get one copy per combination.
 Press ($w.FindName("Reset")); $w.Width = 1120; $w.Height = 860
@@ -78,6 +202,7 @@ Write-Output ("from: " + $w.FindName("BeforeInfo").Text.Replace("`n", " | ")); W
 Tick "HealthChips" "50%"; Tick "RegenChips" "50%"; Tick "RegenChips" "80%"; Tick "RegenChips" "100%"; Save-Shot "11-variants"
 Assert-That ($create.Content -eq "Create 6 copies" -and $name.Text -eq "tamTargetSwitch Smooth Easy") "2 x 3 ticks: $($create.Content)"
 Press $create; Wait-Ui 300; Write-Output "status: $($status.Text)"
+Assert-That (!$shortcut.IsVisible) 'batch creation has no single-copy shortcut'
 $made = @(Get-ChildItem $lib.ScenarioFolder -Filter "tamTargetSwitch Smooth Easy*" | ForEach-Object BaseName); Assert-That ($made.Count -eq 6) ($made -join "; ")
 $t = [IO.File]::ReadAllText((Join-Path $lib.ScenarioFolder "tamTargetSwitch Smooth Easy 200% HP 50% Regen.sce"))
 Assert-That ($t -match "(?m)^MaxHealth=100\.0" -and $t -match "(?m)^HealthRegenPerSec=50\.0" -and $t -match "(?m)^Timelimit=45\.599998") "HP and regen were saved, timer unchanged"
@@ -119,7 +244,27 @@ Assert-That ($list.Items.Count -eq 2 -and $filter.IsChecked -and $w.FindName('Se
 $list.SelectedIndex = 0
 $script:unavailable = $list.SelectedItem.Path
 Assert-That ($w.Tag -eq $script:unavailable -and $delete.Content -eq 'Delete' -and $delete.IsEnabled) 'one copy opens and enables Delete'
+Assert-That ($upload.IsVisible -and $upload.IsEnabled) 'editor offers upload for one saved copy'
+Press $upload
+Assert-That ($panel.IsVisible -and $w.FindName('UploadName').Text -ceq $list.SelectedItem.Name) 'editor upload uses the selected saved name'
+Press $back
+$steam.Mode = 'steam'
+Press $upload; Press $submit; Wait-For { $back.IsEnabled } 5
+Assert-That ($message.Text -like '*already*' -and !$openSteam.IsVisible -and !$agreement.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 1) 'duplicate error has no item, agreement or second submission'
+Press $back
+$steam.Mode = 'submit-legal'
+Press $upload; $w.FindName('UploadFriends').IsChecked = $true; Press $submit; Wait-For { $back.IsEnabled } 5
+Assert-That ($message.Text -like '*agreement*created item*' -and $message.Text.Contains([string][TestWorkshop]::Item) -and $agreement.IsVisible -and
+    $openSteam.IsVisible -and $steam.Visibility -eq 'FriendsOnly' -and $steam.Creates -eq 2) 'partial upload shows the returned item and agreement actions'
+Press $agreement
+Assert-That ($steam.Link -eq 'https://steamcommunity.com/sharedfiles/workshoplegalagreement') 'agreement link uses the injected opener'
+Press $openSteam; Press $back
+Assert-That ($steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::Item)) 'partial item link uses the original returned ID'
+Press $upload; Press $submit
+Assert-That ($panel.IsVisible -and $openSteam.IsVisible -and $agreement.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 2) 'reopening a partial upload retains both links and cannot submit again'
+Press $back
 $null = $list.SelectedItems.Add($list.Items[1])
+Assert-That (!$upload.IsVisible -and !$shortcut.IsVisible) 'multiple copies hide both upload actions'
 Press $delete; Confirm-Selection
 Assert-That ($list.Items.Count -eq 1 -and $report.Text -like 'Moved 1*Skipped 1*' -and $report.Text.Contains($list.Items[0].Name) -and $w.Tag -eq $script:unavailable -and $editor.IsVisible) 'partial result names the skipped copy and keeps its editor open'
 $script:unavailable = $null
@@ -131,11 +276,11 @@ Assert-That ($list.Items.Count -eq 0 -and $null -eq $current -and $null -eq $w.T
 $filter.IsChecked = $false
 Open-Local "Whisphere"; Assert-That (-not $w.FindName("HealthChips").IsEnabled) "invincible: $($w.FindName("Note").Text)"; Save-Shot "13-immortal"
 $w.Width = 1100; $w.Height = 760; Open-Local "1w3ts reload"; Tick "HealthChips" "200%"; Save-Shot "12-small"; Tick "HealthChips" "200%"
-# Online: the practice folder has no Smoothsphere Viscose Easier, so the app must ask Steam for it.
-# (It is already on this PC, so Steam downloads nothing new.)
+# This scenario is only available from the simulated download.
 $w.Width = 1040; $w.Height = 720
 $w.FindName("Search").Text = ""; $list.SelectAll(); $w.FindName("Online").IsChecked = $true
 Assert-That ($list.SelectionMode -eq 'Single' -and $list.SelectedItems.Count -eq 0 -and !$filter.IsVisible -and !$delete.IsVisible -and !$report.IsVisible) 'Online clears multi-selection, hides local controls and enforces single selection'
+Assert-That (!$upload.IsVisible -and !$shortcut.IsVisible) 'Online hides the upload controls'
 Wait-For { $list.Items.Count -gt 0 } 20
 Assert-That ($list.Items.Count -eq 50) "online list shows the most played ($($w.FindName("Count").Text))"
 Press ($w.FindName("Refresh")); Wait-For { $list.Items.Count -gt 50 } 20
@@ -149,12 +294,13 @@ $w.FindName("Search").Text = "smoothsphere viscose"; Wait-Ui 600; Wait-For { $li
 $pick = @($list.Items | Where-Object Name -eq "Smoothsphere Viscose Easier")[0]
 $list.SelectedItem = $pick; Wait-Ui 100; Wait-For { $w.FindName("EmptyTitle").Text -notlike "Getting*" } 20
 Assert-That ($w.FindName("EmptyTitle").Text -like "Couldn*") "explains when Steam's part is missing: $($w.FindName("EmptyText").Text)"
-$lib.GetType().GetProperty("GameFolder").GetSetMethod($true).Invoke($lib, @($real.GameFolder)) | Out-Null
+$online.Ready = $true
 $list.SelectedItem = $null; Wait-Ui 100; $list.SelectedItem = $pick; Wait-Ui 100; Save-Shot "9-getting"
 Wait-For { $w.FindName("Editor").Visibility -eq "Visible" } 60; Wait-Ui 300
-Assert-That ($w.FindName("Title").Text -eq "Smoothsphere Viscose Easier") "online scenario opens by itself"
+Assert-That ($w.FindName("Title").Text -eq "Smoothsphere Viscose Easier" -and $online.Fetches -eq 2) "online scenario opens by itself"
 $w.FindName("SizeBox").Text = "130"; $w.FindName("SpeedBox").Text = "90"; Wait-Ui 200; Press $create; Wait-Ui 300; Save-Shot "10-online-done"
 Assert-That (Test-Path -LiteralPath "$($lib.ScenarioFolder)\Smoothsphere Viscose Easier 30% Bigger 10% Slower.sce") "copy of an online scenario is saved"
+Assert-That (!$upload.IsVisible -and !$shortcut.IsVisible) 'no upload from an online result'
 $w.FindName("Search").Text = "zzqqxxzzqq"; Wait-Ui 600; Wait-For { $w.FindName("Count").Text -ne "Searching..." } 20
 Assert-That ($w.FindName("Count").Text -eq "Nothing found") "says when nothing is found"
 $w.FindName("Search").Text = ""; $w.FindName("Local").IsChecked = $true; Wait-Ui 600

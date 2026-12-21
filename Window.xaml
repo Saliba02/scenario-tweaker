@@ -274,7 +274,11 @@
 
       <DockPanel x:Name="Editor" Grid.Column="2" Visibility="Collapsed">
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14">
-          <TextBlock x:Name="Title" FontSize="24" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+          <DockPanel>
+            <Button x:Name="Upload" DockPanel.Dock="Right" Content="Upload to Steam" Visibility="Collapsed"
+                    Padding="10,5" FontSize="12" Margin="12,0,0,0" VerticalAlignment="Center"/>
+            <TextBlock x:Name="Title" FontSize="24" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+          </DockPanel>
           <TextBlock x:Name="Subtitle" Foreground="{StaticResource Soft}" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
 
@@ -285,7 +289,11 @@
               <Button x:Name="Create" DockPanel.Dock="Right" Content="Create copy" Margin="10,0,0,0" Padding="22,9" FontWeight="SemiBold" Background="White" Foreground="#090909" IsDefault="True"/>
               <TextBox x:Name="CopyName" MaxLength="100" AutomationProperties.Name="Name of your copy"/>
             </DockPanel>
-            <TextBlock x:Name="Status" TextWrapping="Wrap" FontSize="12.5" Margin="0,8,0,0" Foreground="{StaticResource Soft}" AutomationProperties.LiveSetting="Polite"/>
+            <Grid Margin="0,8,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <TextBlock x:Name="Status" TextWrapping="Wrap" FontSize="12.5" VerticalAlignment="Center" Foreground="{StaticResource Soft}" AutomationProperties.LiveSetting="Polite"/>
+              <Button Grid.Column="1" x:Name="UploadThis" Content="Upload this copy" Visibility="Collapsed" FontSize="12" Margin="10,0,0,0" Padding="10,4"/>
+            </Grid>
           </StackPanel>
         </Border>
 
@@ -349,6 +357,35 @@
           </Grid>
         </Border>
       </DockPanel>
+    </Grid>
+    <Grid x:Name="UploadDialog" Visibility="Collapsed" Background="#99090909" KeyboardNavigation.TabNavigation="Cycle">
+      <Border Width="470" Style="{StaticResource CardBox}" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel>
+          <TextBlock x:Name="UploadHeading" Text="Upload to Steam" FontSize="16" FontWeight="SemiBold"/>
+          <TextBlock x:Name="UploadName" TextWrapping="Wrap" Margin="0,6,0,0"/>
+          <StackPanel x:Name="UploadOptions">
+            <TextBlock Text="Visibility" Style="{StaticResource Heading}" Margin="0,18,0,0"/>
+            <StackPanel Orientation="Horizontal">
+              <RadioButton x:Name="UploadPrivate" Content="Private (Hidden)" IsChecked="True"/>
+              <RadioButton x:Name="UploadFriends" Content="Friends-only"/>
+              <RadioButton x:Name="UploadPublic" Content="Public"/>
+            </StackPanel>
+            <TextBlock Text="Description" Style="{StaticResource Heading}" Margin="0,16,0,6"/>
+            <ScrollViewer MaxHeight="144" VerticalScrollBarVisibility="Auto">
+              <TextBlock x:Name="UploadDescription" TextWrapping="Wrap" Foreground="{StaticResource Soft}"/>
+            </ScrollViewer>
+          </StackPanel>
+          <TextBlock x:Name="UploadStatus" Margin="0,14,0,0" TextWrapping="Wrap" Foreground="{StaticResource Soft}" AutomationProperties.LiveSetting="Polite"/>
+          <TextBlock x:Name="UploadLinkError" Visibility="Collapsed" Text="Couldn't open the link. Check Steam and your default browser."
+                     TextWrapping="Wrap" Foreground="{StaticResource Soft}" AutomationProperties.LiveSetting="Polite"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+            <Button x:Name="CancelUpload" Content="Cancel" IsDefault="True"/>
+            <Button x:Name="ConfirmUpload" Content="Upload privately" Margin="8,0,0,0"/>
+            <Button x:Name="OpenAgreement" Content="Workshop agreement" Margin="8,0,0,0" Visibility="Collapsed"/>
+            <Button x:Name="OpenSteam" Content="Open in Steam" Margin="8,0,0,0" Visibility="Collapsed"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
     </Grid>
     <Grid x:Name="DeleteDialog" Visibility="Collapsed" Background="#99090909" KeyboardNavigation.TabNavigation="Cycle">
       <Border Width="420" Style="{StaticResource CardBox}" HorizontalAlignment="Center" VerticalAlignment="Center">

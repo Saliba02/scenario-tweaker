@@ -101,19 +101,36 @@ namespace ScenarioTweaker
         ListBox list;
         Slider sizeSlider, speedSlider;
         TextBlock status;
-        Button create, delete;
+        Button create, delete, upload, uploadThis;
         CheckBox madeByTweaker;
         List<ScenarioInfo> pendingDelete;
         readonly Func<string, bool> recycle;
+        readonly WorkshopUpload uploader;
+        readonly Action<string> openLink;
+        readonly Func<string, int, OnlinePage> onlineSearch;
+        readonly Func<string, ScenarioInfo, string> fetch;
+        ScenarioInfo lastCopy, pendingUpload;
+        UploadResult uploadResult;
+        readonly Dictionary<string, UploadResult> workshopItems = new Dictionary<string, UploadResult>(StringComparer.OrdinalIgnoreCase);
+        bool uploading;
 
         T Get<T>(string name) where T : class { return (T)Window.FindName(name); }
 
         public MainView(Library lib) : this(lib, null) { }
 
         public MainView(Library lib, Func<string, bool> recycle)
+            : this(lib, recycle, new WorkshopUpload(), url => System.Diagnostics.Process.Start(url),
+                OnlineList.Search, (game, item) => SteamFetcher.Fetch(game, item.Name, OnlineList.Uploader(item.OnlineId))) { }
+
+        public MainView(Library lib, Func<string, bool> recycle, WorkshopUpload uploader, Action<string> openLink,
+            Func<string, int, OnlinePage> onlineSearch, Func<string, ScenarioInfo, string> fetch)
         {
             library = lib;
             this.recycle = recycle;
+            this.uploader = uploader;
+            this.openLink = openLink;
+            this.onlineSearch = onlineSearch;
+            this.fetch = fetch;
             using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Window.xaml"))
                 Window = (Window)XamlReader.Load(s);
             search = Get<TextBox>("Search"); sizeBox = Get<TextBox>("SizeBox"); speedBox = Get<TextBox>("SpeedBox");
@@ -131,9 +148,21 @@ namespace ScenarioTweaker
             delete.Click += (s, e) => AskDelete();
             Get<Button>("CancelDelete").Click += (s, e) => CloseDelete();
             Get<Button>("ConfirmDelete").Click += (s, e) => ConfirmDelete();
+            upload = Get<Button>("Upload");
+            uploadThis = Get<Button>("UploadThis");
+            upload.Click += (s, e) => { if (upload.IsVisible && list.SelectedItems.Count == 1) AskUpload(list.SelectedItem as ScenarioInfo); };
+            uploadThis.Click += (s, e) => { if (uploadThis.IsVisible) AskUpload(lastCopy); };
+            foreach (string name in new[] { "UploadPrivate", "UploadFriends", "UploadPublic" })
+                Get<RadioButton>(name).Checked += (s, e) => UpdateUploadAction();
+            Get<Button>("CancelUpload").Click += (s, e) => CloseUpload();
+            Get<Button>("ConfirmUpload").Click += (s, e) => ConfirmUpload();
+            Get<Button>("OpenSteam").Click += (s, e) => OpenLink(uploadResult.ItemLink);
+            Get<Button>("OpenAgreement").Click += (s, e) => OpenLink("https://steamcommunity.com/sharedfiles/workshoplegalagreement");
+            Window.Closing += (s, e) => { if (uploading) e.Cancel = true; };
             Window.PreviewKeyDown += (s, e) =>
             {
                 if (e.Key == Key.Escape && pendingDelete != null) { e.Handled = true; CloseDelete(); }
+                if (e.Key == Key.Escape && Get<Grid>("UploadDialog").IsVisible) { e.Handled = true; CloseUpload(); }
             };
             Connect(sizeSlider, sizeBox);
             Connect(speedSlider, speedBox);
@@ -179,6 +208,8 @@ namespace ScenarioTweaker
         void SwitchTab()
         {
             searchNumber++;
+            openNumber++;
+            upload.Visibility = uploadThis.Visibility = Visibility.Collapsed;
             list.ItemsSource = null; // clear the selection before changing its mode
             list.SelectionMode = IsOnline ? SelectionMode.Single : SelectionMode.Extended;
             madeByTweaker.Visibility = delete.Visibility = IsOnline ? Visibility.Collapsed : Visibility.Visible;
@@ -188,6 +219,8 @@ namespace ScenarioTweaker
 
         void SelectionChanged()
         {
+            uploadThis.Visibility = Visibility.Collapsed;
+            lastCopy = null;
             int count = list.SelectedItems.Count;
             bool copies = !IsOnline && count > 0 && list.SelectedItems.Cast<ScenarioInfo>().All(x => x.MadeByTweaker);
             delete.IsEnabled = copies;
@@ -195,6 +228,9 @@ namespace ScenarioTweaker
             delete.ToolTip = count > 0 && !copies ? "Only copies made with Scenario Tweaker can be deleted." : null;
             Get<ScrollViewer>("DeleteReport").Visibility = Visibility.Collapsed;
             if (count == 1) Choose((ScenarioInfo)list.SelectedItem);
+            var item = list.SelectedItem as ScenarioInfo;
+            upload.Visibility = !IsOnline && count == 1 && Library.CanUpload(item) && Equals(Window.Tag, item.Path)
+                ? Visibility.Visible : Visibility.Collapsed;
         }
 
         void ShowHint(string text)
@@ -220,7 +256,7 @@ namespace ScenarioTweaker
                 await Task.Delay(more ? 0 : 350);           // wait until the typing stops
                 if (mine != searchNumber) return;
                 int page = found.Count / OnlineList.PageSize;
-                OnlinePage answer = await Task.Run(() => OnlineList.Search(words, page));
+                OnlinePage answer = await Task.Run(() => onlineSearch(words, page));
                 if (mine != searchNumber) return;           // a newer search has started
                 var chosen = list.SelectedItem;
                 found = found.Concat(answer.Items).ToList();
@@ -363,7 +399,7 @@ namespace ScenarioTweaker
             {
                 await Task.Delay(300);                      // skip ones the person is only passing with the arrow keys
                 if (mine != openNumber) return;
-                string path = await Task.Run(() => mine != openNumber ? null : SteamFetcher.Fetch(library.GameFolder, info.Name, OnlineList.Uploader(info.OnlineId)));
+                string path = await Task.Run(() => mine != openNumber ? null : fetch(library.GameFolder, info));
                 if (path == null) return;
                 here = new ScenarioInfo { Path = path, Name = info.Name, Author = info.Author };
                 if (!all.Any(x => x.Path == path)) all = all.Concat(new[] { here }).OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
@@ -509,6 +545,8 @@ namespace ScenarioTweaker
 
         void Say(string text, bool good)
         {
+            lastCopy = null;
+            uploadThis.Visibility = Visibility.Collapsed;
             status.Text = text;
             status.Foreground = (Brush)Window.FindResource(good ? "Accent" : "Soft");
             status.FontWeight = good ? FontWeights.SemiBold : FontWeights.Normal;
@@ -516,7 +554,9 @@ namespace ScenarioTweaker
 
         void Create()
         {
-            List<Plan> todo = Fresh(Plans(AllWanted()));
+            List<Plan> plans = Plans(AllWanted());
+            List<Plan> todo = Fresh(plans);
+            ScenarioInfo saved = null;
             int made = 0;
             string trouble = null;
             foreach (Plan p in todo)
@@ -525,7 +565,8 @@ namespace ScenarioTweaker
                 if (trouble != null) break;
                 try
                 {
-                    all.Add(library.SaveCopy(current, p.Name, p.Change, Picked()));
+                    saved = library.SaveCopy(current, p.Name, p.Change, Picked());
+                    all.Add(saved);
                     made++;
                 }
                 catch (UnauthorizedAccessException) { trouble = "Windows didn't let the app save into the KovaaK's folder."; break; }
@@ -536,6 +577,115 @@ namespace ScenarioTweaker
             create.IsEnabled = trouble != null;
             if (trouble != null) Say((made > 0 ? "Made " + made + " of " + todo.Count + ", then stopped. " : "Nothing was saved. ") + trouble, false);
             else Say(made == 1 ? "Done! In KovaaK's, search for \"" + todo[0].Name + "\"." : "Done! Made " + made + " copies. In KovaaK's, search for \"" + copyName.Text.Trim() + "\".", true);
+            if (!IsOnline && plans.Count == 1 && trouble == null && Library.CanUpload(saved))
+            {
+                lastCopy = saved;
+                uploadThis.Visibility = Visibility.Visible;
+            }
+        }
+
+        // ---- Upload a saved copy ----
+
+        WorkshopVisibility Audience
+        {
+            get
+            {
+                if (Get<RadioButton>("UploadPublic").IsChecked == true) return WorkshopVisibility.Public;
+                if (Get<RadioButton>("UploadFriends").IsChecked == true) return WorkshopVisibility.FriendsOnly;
+                return WorkshopVisibility.Private;
+            }
+        }
+
+        void UpdateUploadAction()
+        {
+            Get<Button>("ConfirmUpload").Content = Audience == WorkshopVisibility.Public ? "Upload publicly" :
+                Audience == WorkshopVisibility.FriendsOnly ? "Upload for friends" : "Upload privately";
+        }
+
+        void AskUpload(ScenarioInfo item)
+        {
+            if (IsOnline || list.SelectedItems.Count > 1 || !Library.CanUpload(item) || !Get<Grid>("Main").IsEnabled) return;
+            pendingUpload = item;
+            uploadResult = null;
+            Get<Grid>("Main").IsEnabled = false;
+            Get<Grid>("UploadDialog").Visibility = Visibility.Visible;
+            Get<TextBlock>("UploadHeading").Text = "Upload to Steam";
+            Get<TextBlock>("UploadName").Text = item.Name;
+            Get<TextBlock>("UploadLinkError").Visibility = Visibility.Collapsed;
+            // Private and unfinished items may never appear in a public search.
+            UploadResult existing;
+            if (workshopItems.TryGetValue(item.Name, out existing))
+            {
+                ShowUploadResult(existing);
+                Get<TextBlock>("UploadHeading").Text = "Existing Workshop item";
+                return;
+            }
+            Get<TextBlock>("UploadStatus").Text = "Only the saved version will be uploaded. Your local copy stays here.";
+            Get<RadioButton>("UploadPrivate").IsChecked = true;
+            UpdateUploadAction();
+            Get<StackPanel>("UploadOptions").Visibility = Get<Button>("ConfirmUpload").Visibility = Visibility.Visible;
+            Get<Button>("OpenSteam").Visibility = Get<Button>("OpenAgreement").Visibility = Visibility.Collapsed;
+            Get<Button>("CancelUpload").Content = "Cancel";
+            try
+            {
+                Get<TextBlock>("UploadDescription").Text = library.ReadUpload(item).Description;
+            }
+            catch (Exception)
+            {
+                ShowUploadResult(new UploadResult { Problem = "Can't read the same saved copy. Refresh your scenarios and check the file." });
+            }
+            Get<Button>("CancelUpload").Focus();
+        }
+
+        void CloseUpload()
+        {
+            if (uploading) return;
+            pendingUpload = null;
+            Get<Grid>("UploadDialog").Visibility = Visibility.Collapsed;
+            Get<Grid>("Main").IsEnabled = true;
+            list.Focus();
+        }
+
+        async void ConfirmUpload()
+        {
+            if (pendingUpload == null || uploading) return;
+            var copy = pendingUpload;
+            var visibility = Audience;
+            pendingUpload = null;
+            uploading = true;
+            Get<Button>("CancelUpload").IsEnabled = false;
+            Get<StackPanel>("UploadOptions").Visibility = Get<Button>("ConfirmUpload").Visibility = Visibility.Collapsed;
+            var progress = Get<TextBlock>("UploadStatus");
+            progress.Text = "Checking name...";
+            var result = await Task.Run(() => uploader.Upload(library, copy, visibility,
+                message => Window.Dispatcher.Invoke(() => { progress.Text = message; })));
+            uploading = false;
+            if (result.ItemId != 0) workshopItems[copy.Name] = result;
+            ShowUploadResult(result);
+        }
+
+        void ShowUploadResult(UploadResult result)
+        {
+            pendingUpload = null;
+            uploadResult = result;
+            Get<StackPanel>("UploadOptions").Visibility = Get<Button>("ConfirmUpload").Visibility = Visibility.Collapsed;
+            Get<Button>("OpenSteam").Visibility = result.ItemId != 0 ? Visibility.Visible : Visibility.Collapsed;
+            Get<Button>("OpenAgreement").Visibility = result.NeedsAgreement ? Visibility.Visible : Visibility.Collapsed;
+            bool done = result.Problem == null;
+            Get<TextBlock>("UploadHeading").Text = done ? "Uploaded to Steam" : "Upload incomplete";
+            Get<TextBlock>("UploadStatus").Text = done ?
+                "For online scores, select the Workshop version in KovaaK's. Your local copy is still here." :
+                result.Problem + (result.ItemId == 0 ? "" : "\nSteam created item " + result.ItemId + ". Check it before uploading again.");
+            var close = Get<Button>("CancelUpload");
+            close.Content = "Close";
+            close.IsEnabled = true;
+            close.Focus();
+        }
+
+        void OpenLink(string link)
+        {
+            try { openLink(link); }
+            catch (Exception) { Get<TextBlock>("UploadLinkError").Visibility = Visibility.Visible; }
         }
 
         // ---- The preview ----

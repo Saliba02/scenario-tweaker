@@ -1,5 +1,6 @@
 // The dotted ball behind the window, and the dark title bar.
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -18,6 +19,24 @@ namespace ScenarioTweaker
             try { DwmSetWindowAttribute(new WindowInteropHelper(w).Handle, 20, ref on, sizeof(int)); }
             catch (DllNotFoundException) { }
             catch (EntryPointNotFoundException) { }
+        }
+
+        // Flatten the same premultiplied dots onto #090909, including on a worker thread.
+        public static void SavePreview(string path)
+        {
+            const int size = 512;
+            var pixels = new byte[size * size * 4];
+            DottedBall(size).CopyPixels(pixels, size * 4, 0);
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                byte gray = (byte)(pixels[i] + 9 * (255 - pixels[i + 3]) / 255);
+                pixels[i] = pixels[i + 1] = pixels[i + 2] = gray;
+                pixels[i + 3] = 255;
+            }
+            var image = BitmapSource.Create(size, size, 96, 96, PixelFormats.Pbgra32, null, pixels, size * 4);
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(image));
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write)) png.Save(stream);
         }
 
         // Draws a ball out of small dots: more dots where the light falls, fewer in the shade.

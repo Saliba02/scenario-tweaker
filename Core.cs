@@ -93,6 +93,7 @@ namespace ScenarioTweaker
         string text;
         public string Name { get; private set; }
         public string Author { get; private set; }
+        public string Description { get; private set; }
         public List<Target> Targets { get; private set; }
         public bool CanKill { get; private set; }
 
@@ -115,6 +116,7 @@ namespace ScenarioTweaker
             Name = Readable(Value(head, "Name"));
             Author = Readable(Value(head, "AuthorsTag"));
             string description = Value(head, "Description");
+            Description = Readable(description);
             MadeByTweaker = description.EndsWith(CreditEnding, StringComparison.Ordinal) &&
                 Regex.IsMatch(description.Substring(0, description.Length - CreditEnding.Length),
                     @"\(Edited copy of "".+""(?: by .+)?\z");
@@ -345,7 +347,7 @@ namespace ScenarioTweaker
         internal IShellItem BinItem;
     }
 
-    // Where KovaaK's lives, and the only place this app ever writes to.
+    // Where KovaaK's lives and where local copies are saved.
     public class Library
     {
         const string AppId = "824270";
@@ -459,14 +461,21 @@ namespace ScenarioTweaker
         // Says what is wrong with a name, or returns null when it's fine.
         public string NameProblem(string name, IEnumerable<ScenarioInfo> existing)
         {
-            if (name.Trim().Length == 0) return "Give your copy a name.";
+            string problem = InvalidName(name);
+            if (problem != null) return problem;
+            if (existing.Any(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)) || File.Exists(FileFor(name)))
+                return "You already have a scenario with that name.";
+            return null;
+        }
+
+        static string InvalidName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "Give your copy a name.";
             if (name.Length > 100) return "That name is too long.";
             if (Regex.IsMatch(name, @"[^\x20-\x7E]")) return "Use plain English letters, numbers and symbols in the name.";
             if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return "A name can't contain  < > : \" / \\ | ? *";
             if (name.EndsWith(".")) return "A name can't end with a full stop.";
             if (Regex.IsMatch(name, @"^(con|prn|aux|nul|com\d|lpt\d)(\.|$)", RegexOptions.IgnoreCase)) return "Windows doesn't allow that name.";
-            if (existing.Any(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)) || File.Exists(FileFor(name)))
-                return "You already have a scenario with that name.";
             return null;
         }
 
@@ -510,6 +519,58 @@ namespace ScenarioTweaker
         {
             byte[] bytes = File.ReadAllBytes(path);
             return new Scenario(bytes).MadeByTweaker && Fingerprint(bytes).SequenceEqual(item.Fingerprint);
+        }
+
+        public static bool CanUpload(ScenarioInfo item)
+        {
+            return item != null && item.IsMine && item.MadeByTweaker && item.OnlineId == 0 &&
+                item.Fingerprint != null && InvalidName(item.Name) == null &&
+                Path.GetFileName(item.Path) == item.Name + ".sce";
+        }
+
+        internal Scenario ReadUpload(ScenarioInfo item)
+        {
+            byte[] bytes;
+            return ReadUpload(item, out bytes);
+        }
+
+        // Read again after the name searches. Only these verified bytes go into the package.
+        Scenario ReadUpload(ScenarioInfo item, out byte[] bytes)
+        {
+            string path = CanUpload(item) ? SafePath(item.Path) : null;
+            if (path == null) throw new InvalidDataException("Choose a saved Tweaker copy whose filename matches its scenario name.");
+            bytes = File.ReadAllBytes(path);
+            if (!Fingerprint(bytes).SequenceEqual(item.Fingerprint))
+                throw new InvalidDataException("This copy changed. Refresh your scenarios and check it before uploading.");
+            var scenario = new Scenario(bytes);
+            if (!scenario.MadeByTweaker || scenario.Name != item.Name)
+                throw new InvalidDataException("The saved name or editing credit doesn't match this copy.");
+            return scenario;
+        }
+
+        internal void WithUpload(ScenarioInfo item, Action<string> draw, Action<Scenario, string, string> send)
+        {
+            byte[] bytes;
+            Scenario saved = ReadUpload(item, out bytes);
+            string root = Path.Combine(Path.GetTempPath(), "st-" + Guid.NewGuid().ToString("N"));
+            string content = Path.Combine(root, "content");
+            string file = Path.Combine(content, saved.Name + ".sce");
+            string preview = Path.Combine(root, "preview.png");
+            try
+            {
+                Directory.CreateDirectory(content);
+                File.WriteAllBytes(file, bytes);
+                draw(preview);
+                using (File.OpenRead(file))
+                using (var png = File.OpenRead(preview))
+                {
+                    if (png.Length == 0 || !Directory.GetFileSystemEntries(content).SequenceEqual(new[] { file }) ||
+                        !File.ReadAllBytes(file).SequenceEqual(bytes))
+                        throw new InvalidDataException("The upload files couldn't be prepared.");
+                    send(saved, content, preview);
+                }
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
         }
 
         public List<DeleteResult> Delete(IEnumerable<ScenarioInfo> selected, Func<string, bool> recycle = null)
