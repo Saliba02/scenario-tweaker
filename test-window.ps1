@@ -263,6 +263,15 @@ Assert-That ($steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]:
 Press $upload; Press $submit
 Assert-That ($panel.IsVisible -and $openSteam.IsVisible -and $agreement.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 2) 'reopening a partial upload retains both links and cannot submit again'
 Press $back
+$list.SelectedIndex = 1
+$steam.Mode = 'private'
+Press $upload; Press $submit; Wait-For { $back.IsEnabled } 5
+Assert-That ($w.FindName('UploadHeading').Text -eq 'Existing Workshop item' -and $message.Text -like '*already uploaded*' -and
+    $message.Text -notlike '*created item*' -and $message.Text.Contains([string][TestWorkshop]::ExistingItem) -and
+    $openSteam.IsVisible -and !$agreement.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 2) 'an earlier private upload shows its existing ID without claiming a new upload'
+Press $openSteam; Press $back
+Assert-That ($steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::ExistingItem)) 'Open in Steam targets the earlier private item'
+$list.SelectedIndex = 0
 $null = $list.SelectedItems.Add($list.Items[1])
 Assert-That (!$upload.IsVisible -and !$shortcut.IsVisible) 'multiple copies hide both upload actions'
 Press $delete; Confirm-Selection

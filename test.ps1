@@ -7,7 +7,7 @@ $core = [IO.File]::ReadAllText("$PSScriptRoot\Core.cs")
 $fails = 0
 function Assert-That($ok, $what) { if (-not $ok) { $script:fails++; Write-Output "FAIL: $what" } }
 
-# Shared with the window test. Only the Steam boundary and the two search feeds are simulated.
+# Shared with the window test. Only Steam and the online list are simulated.
 if ($UploadOnly -or $UploadFixture) {
     Add-Type -AssemblyName PresentationCore, WindowsBase
     $app = [Reflection.Assembly]::LoadFrom("$PSScriptRoot\Scenario Tweaker.exe")
@@ -33,8 +33,11 @@ using ScenarioTweaker;
 public class TestWorkshop : IWorkshop
 {
     public const ulong Item = 42;
+    public const ulong ExistingItem = 4000000042;
+    string requestedTitle;
     public string Mode, Title, Description, Tag, Content, Preview, Link;
     public int Creates, Starts, Submits, Reads, Inits, Shutdowns, Requests, UploadPolls, Opened;
+    public int PublishedPages, SearchPages;
     public WorkshopVisibility Visibility;
     public byte[] Staged;
     public bool ValidPackage;
@@ -54,9 +57,21 @@ public class TestWorkshop : IWorkshop
     }
     public void Shutdown() { Shutdowns++; }
 
-    public TitlePage Online(string title, int page) { return Page("online", title, page); }
+    public TitlePage Online(string title, int page)
+    {
+        requestedTitle = title;
+        return Page("online", title, page);
+    }
+
+    public TitlePage Published(int page)
+    {
+        PublishedPages++;
+        return Page("published", requestedTitle, page);
+    }
+
     public TitlePage Search(string title, int page)
     {
+        SearchPages++;
         if (OnSearch != null) OnSearch();
         return Page("steam", title, page);
     }
@@ -65,6 +80,30 @@ public class TestWorkshop : IWorkshop
     {
         Requests++;
         if (Mode == source + "-fail") throw new IOException();
+        if (source == "steam" && Mode != null && Mode.StartsWith("fuzzy"))
+        {
+            if (page == 1 && Mode == "fuzzy-error") throw new OnlineException("Steam couldn't confirm the Workshop results.");
+            if (page == 1 && Mode == "fuzzy-timeout") throw new TimeoutException();
+            var matches = new TitlePage { Total = 7862 };
+            for (int i = 0; i < 50; i++)
+            {
+                ulong id = i == 0 ? 1UL : (ulong)(page * 50 + i + 1);
+                bool exact = Mode == "fuzzy-exact" && page == 1 && i == 49;
+                matches.Titles.Add(id, exact ? title.ToUpperInvariant() : title + " " + id);
+            }
+            return matches;
+        }
+        if (source == "published" && (Mode == "private" || Mode == "owned-overlap"))
+        {
+            var items = new TitlePage { Total = 152 };
+            for (int i = 0; i < (page == 3 ? 2 : 50); i++)
+            {
+                ulong id = i == 0 ? 1UL : (ulong)(page * 50 + i + 1);
+                if (Mode == "private" && page == 3 && i == 1) items.Titles.Add(ExistingItem, title.ToUpperInvariant());
+                else items.Titles.Add(id, "Practice " + id);
+            }
+            return items;
+        }
         var result = new TitlePage { Total = 1 };
         if (Mode == source + "-late") result.Total = 5;
         if (Mode == "broad" || Mode == "incomplete" || Mode == "repeated") result.Total = 5000;
@@ -205,21 +244,46 @@ public class TestWorkshop : IWorkshop
         File.WriteAllBytes(copy.Path, expected);
         Console.WriteLine("ok: only saved Tweaker copies, matching folder, filename, credit and fingerprint, rechecked after searches");
 
-        foreach (var mode in new[] { "online", "steam", "online-late", "steam-late", "online-fail", "steam-fail", "broad", "incomplete", "repeated", "init" })
+        foreach (var mode in new[] { "online", "steam", "online-late", "steam-late", "online-fail", "published-fail", "steam-fail", "broad", "incomplete", "repeated", "init" })
         {
             var steam = new TestWorkshop { Mode = mode };
             var result = steam.Run(lib, copy);
             Check(result.Problem != null && steam.Creates == 0 && steam.Requests <= 10, mode);
             if (mode.EndsWith("-late")) Check(steam.Requests >= 5 && result.Problem.Contains("already"), mode);
         }
-        Console.WriteLine("ok: both sources block duplicates through page five, failed, incomplete, repeated and over-limit results create nothing");
+        Console.WriteLine("ok: duplicates through page five, failed checks and incomplete, repeated or over-limit web results create nothing");
+
+        var fuzzy = new TestWorkshop { Mode = "fuzzy" };
+        var uploaded = fuzzy.Run(lib, copy);
+        Check(uploaded.Problem == null && !uploaded.AlreadyUploaded && uploaded.ItemId == Item && fuzzy.PublishedPages == 1 &&
+            fuzzy.SearchPages == 3 && fuzzy.Creates == 1 && fuzzy.Submits == 1 && fuzzy.Reads == 1, "fuzzy overlap");
+        Console.WriteLine("ok: 7862 fuzzy matches with overlapping IDs, 3 pages searched, 1 create and verified upload");
+        foreach (var mode in new[] { "fuzzy-exact", "fuzzy-error", "fuzzy-timeout" })
+        {
+            var steam = new TestWorkshop { Mode = mode };
+            var result = steam.Run(lib, copy);
+            Check(result.Problem != null && result.Problem.Contains(mode == "fuzzy-exact" ? "already" : "Couldn't check") &&
+                result.ItemId == 0 && steam.SearchPages == 2 && steam.Creates == 0, mode);
+        }
+        Console.WriteLine("ok: page 2 exact match after a repeated ID, query error and timeout each stop before creation");
+
+        var mine = new TestWorkshop { Mode = "private" };
+        var existing = mine.Run(lib, copy);
+        Check(existing.AlreadyUploaded && existing.Problem.Contains("already uploaded") && existing.ItemId == ExistingItem &&
+            existing.ItemLink == "steam://url/CommunityFilePage/" + ExistingItem && mine.PublishedPages == 4 &&
+            mine.SearchPages == 0 && mine.Creates == 0 && mine.Starts == 0 && mine.Submits == 0, "private duplicate");
+        var overlap = new TestWorkshop { Mode = "owned-overlap" };
+        Check(overlap.Run(lib, copy).Problem == null && overlap.PublishedPages == 4 && overlap.SearchPages == 1 &&
+            overlap.Creates == 1, "published overlap without a match");
+        Console.WriteLine("ok: overlapping published pages, private match on page 4 returns its existing link with 0 creates, distinct name succeeds");
 
         foreach (var visibility in new[] { WorkshopVisibility.Private, WorkshopVisibility.FriendsOnly, WorkshopVisibility.Public })
         {
             var steam = new TestWorkshop();
             var result = steam.Run(lib, list.Single(x => x.MadeByTweaker), visibility);
             Check(result.Problem == null && !result.NeedsAgreement && result.ItemId == Item && steam.Inits == 1 &&
-                steam.Requests == 2 && steam.Creates == 1 && steam.Starts == 1 && steam.Submits == 1 && steam.Reads == 1, "full upload");
+                steam.Requests == 3 && steam.PublishedPages == 1 && steam.SearchPages == 1 &&
+                steam.Creates == 1 && steam.Starts == 1 && steam.Submits == 1 && steam.Reads == 1, "full upload");
             Check(steam.Title == "My copy" && steam.Tag == "Scenario" && steam.Visibility == visibility &&
                 steam.Description == "Practice (Edited copy of \"Original\" by Player, made with Scenario Tweaker)", "metadata");
             Check(steam.ValidPackage && steam.Staged.SequenceEqual(expected) &&

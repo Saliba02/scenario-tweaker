@@ -175,6 +175,7 @@ namespace ScenarioTweaker
     {
         void Init(string gameFolder);
         void Shutdown();
+        TitlePage Published(int page);
         TitlePage Search(string title, int page);
         ulong CreateItem();
         bool StartItemUpdate(ulong id);
@@ -194,6 +195,7 @@ namespace ScenarioTweaker
     {
         public ulong ItemId { get; internal set; }
         public string ItemLink { get { return ItemId == 0 ? null : "steam://url/CommunityFilePage/" + ItemId.ToString(CultureInfo.InvariantCulture); } }
+        public bool AlreadyUploaded { get; internal set; }
         public bool NeedsAgreement { get; internal set; }
         public string Problem { get; internal set; }
     }
@@ -213,15 +215,16 @@ namespace ScenarioTweaker
             this.submitSeconds = submitSeconds;
         }
 
-        static void CheckName(string title, string source, Func<string, int, TitlePage> search)
+        void CheckOnlineName(string title)
         {
+            const string source = "KovaaK's online list";
             var seen = new HashSet<ulong>();
             int total = -1;
             var timer = Stopwatch.StartNew();
             for (int page = 0; page < 10 && timer.Elapsed.TotalSeconds < 30; page++)
             {
                 TitlePage answer;
-                try { answer = search(title, page); }
+                try { answer = online(title, page); }
                 catch (Exception) { throw new OnlineException("Couldn't check " + source + ". Nothing was created. Try again later."); }
                 if (answer == null || answer.Total < 0 || (page > 0 && answer.Total != total)) break;
                 total = answer.Total;
@@ -238,6 +241,50 @@ namespace ScenarioTweaker
             throw new OnlineException("Couldn't check every match on " + source + ". Nothing was created. Try a more specific name.");
         }
 
+        // Steam ranks fuzzy matches and can repeat items. Count returned rows for
+        // paging, but compare each item only once. Only public search is capped.
+        ulong FindWorkshopTitle(string title, bool mine)
+        {
+            const int maxMatches = 150, maxPages = 5;
+            var seen = new HashSet<ulong>();
+            int rows = 0, total = 0;
+            for (int page = 0; mine || page < maxPages; page++)
+            {
+                TitlePage answer;
+                try { answer = mine ? steam.Published(page) : steam.Search(title, page); }
+                catch (Exception) { throw new OnlineException("Couldn't check Steam Workshop. Nothing was created. Try again later."); }
+                if (answer == null || answer.Total < answer.Titles.Count ||
+                    (answer.Titles.Count == 0 && (page > 0 || answer.Total > 0)))
+                    throw new OnlineException("The results from Steam Workshop were incomplete. Nothing was created.");
+                if (page == 0) total = answer.Total;
+                foreach (var row in answer.Titles)
+                {
+                    if (row.Key == 0 || row.Key == ulong.MaxValue || string.IsNullOrWhiteSpace(row.Value))
+                        throw new OnlineException("The results from Steam Workshop were incomplete. Nothing was created.");
+                    if (seen.Add(row.Key) && string.Equals(row.Value.Trim(), title, StringComparison.OrdinalIgnoreCase))
+                        return row.Key;
+                    rows++;
+                    if (!mine && rows >= maxMatches) return 0;
+                }
+                if (rows >= total) break;
+            }
+            return 0;
+        }
+
+        void CheckName(string title, UploadResult result)
+        {
+            // Public search leaves out private and friends-only uploads.
+            ulong existing = FindWorkshopTitle(title, true);
+            if (existing != 0)
+            {
+                result.AlreadyUploaded = true;
+                result.ItemId = existing;
+                throw new OnlineException("You already uploaded this scenario. Workshop item " + existing + ".");
+            }
+            if (FindWorkshopTitle(title, false) != 0)
+                throw new OnlineException("That name is already on Steam Workshop. Save a copy with a different name.");
+        }
+
         public UploadResult Upload(Library library, ScenarioInfo copy, WorkshopVisibility visibility, Action<string> report)
         {
             var result = new UploadResult();
@@ -247,13 +294,13 @@ namespace ScenarioTweaker
                 if (!Enum.IsDefined(typeof(WorkshopVisibility), visibility)) throw new OnlineException("Choose who can see this copy.");
                 string name = library.ReadUpload(copy).Name;
                 report("Checking name...");
-                CheckName(name, "KovaaK's online list", online);
+                CheckOnlineName(name);
                 lock (SteamFetcher.OneAtATime)
                 {
                     steam.Init(library.GameFolder);
                     try
                     {
-                        CheckName(name, "Steam Workshop", steam.Search);
+                        CheckName(name, result);
                         report("Preparing files...");
                         library.WithUpload(copy, Look.SavePreview, (saved, content, preview) =>
                         {
@@ -508,6 +555,7 @@ namespace ScenarioTweaker
             }
 
             [DllImport(Dll, CallingConvention = C)] static extern uint SteamAPI_ISteamUtils_GetAppID(IntPtr utils);
+            [DllImport(Dll, CallingConvention = C)] static extern ulong SteamAPI_ISteamUser_GetSteamID(IntPtr user);
             [DllImport(Dll, CallingConvention = C)] static extern ulong SteamAPI_ISteamUGC_CreateQueryUGCDetailsRequest(IntPtr ugc, ref ulong id, uint count);
             [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUGC_GetQueryUGCPreviewURL(IntPtr ugc, ulong query, uint index, [Out] byte[] url, uint size);
             [DllImport(Dll, CallingConvention = C)] static extern ulong SteamAPI_ISteamUGC_CreateItem(IntPtr ugc, uint app, int fileType);
@@ -526,6 +574,13 @@ namespace ScenarioTweaker
             public void Init(string gameFolder)
             {
                 module = SteamFetcher.Init(Path.Combine(gameFolder, @"Engine\Binaries\ThirdParty\Steamworks\Steamv147\Win64", Dll));
+                try
+                {
+                    Connect(out ugc, out utils);
+                    if (SteamAPI_ISteamUtils_GetAppID(utils) != App)
+                        throw new OnlineException("Steam didn't connect to KovaaK's.");
+                }
+                catch { Shutdown(); throw; }
             }
 
             public void Shutdown() { SteamFetcher.Shutdown(module); }
@@ -568,19 +623,27 @@ namespace ScenarioTweaker
                 return d;
             }
 
+            public TitlePage Published(int page)
+            {
+                const int published = 0, allItems = 0, newestFirst = 0;
+                IntPtr user = SteamInternal_FindOrCreateUserInterface(SteamAPI_GetHSteamUser(), "SteamUser020");
+                uint account = user == IntPtr.Zero ? 0 : (uint)(SteamAPI_ISteamUser_GetSteamID(user) & 0xFFFFFFFF);
+                if (account == 0) throw new OnlineException("Open Steam and sign in, then try again.");
+                return Titles(SteamAPI_ISteamUGC_CreateQueryUserUGCRequest(ugc, account, published, allItems, newestFirst, App, App, (uint)page + 1), null);
+            }
+
             public TitlePage Search(string name, int page)
             {
-                if (page == 0)
-                {
-                    Connect(out ugc, out utils);
-                    if (SteamAPI_ISteamUtils_GetAppID(utils) != App)
-                        throw new OnlineException("Steam didn't connect to KovaaK's.");
-                }
-                ulong q = SteamAPI_ISteamUGC_CreateQueryAllUGCRequest(ugc, 11, 0, App, App, (uint)page + 1);
+                const int textSearch = 11, allItems = 0;
+                return Titles(SteamAPI_ISteamUGC_CreateQueryAllUGCRequest(ugc, textSearch, allItems, App, App, (uint)page + 1), name);
+            }
+
+            TitlePage Titles(ulong q, string name)
+            {
                 if (q == ulong.MaxValue) throw new OnlineException("Steam couldn't start a search.");
                 try
                 {
-                    if (!SteamAPI_ISteamUGC_SetSearchText(ugc, q, Utf8(name)))
+                    if (name != null && !SteamAPI_ISteamUGC_SetSearchText(ugc, q, Utf8(name)))
                         throw new OnlineException("Steam couldn't search for this name.");
                     var result = new TitlePage();
                     uint count = Query(q, out result.Total);

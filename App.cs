@@ -672,10 +672,10 @@ namespace ScenarioTweaker
             Get<Button>("OpenSteam").Visibility = result.ItemId != 0 ? Visibility.Visible : Visibility.Collapsed;
             Get<Button>("OpenAgreement").Visibility = result.NeedsAgreement ? Visibility.Visible : Visibility.Collapsed;
             bool done = result.Problem == null;
-            Get<TextBlock>("UploadHeading").Text = done ? "Uploaded to Steam" : "Upload incomplete";
+            Get<TextBlock>("UploadHeading").Text = result.AlreadyUploaded ? "Existing Workshop item" : done ? "Uploaded to Steam" : "Upload incomplete";
             Get<TextBlock>("UploadStatus").Text = done ?
                 "For online scores, select the Workshop version in KovaaK's. Your local copy is still here." :
-                result.Problem + (result.ItemId == 0 ? "" : "\nSteam created item " + result.ItemId + ". Check it before uploading again.");
+                result.Problem + (result.ItemId == 0 || result.AlreadyUploaded ? "" : "\nSteam created item " + result.ItemId + ". Check it before uploading again.");
             var close = Get<Button>("CancelUpload");
             close.Content = "Close";
             close.IsEnabled = true;
