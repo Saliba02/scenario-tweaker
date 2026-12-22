@@ -126,6 +126,7 @@ Save-Shot '1-start'
 $list = $w.FindName('Scenarios'); $create = $w.FindName('Create'); $name = $w.FindName('CopyName'); $status = $w.FindName('Status')
 $upload = $w.FindName('Upload'); $shortcut = $w.FindName('UploadThis'); $panel = $w.FindName('UploadDialog')
 $submit = $w.FindName('ConfirmUpload'); $back = $w.FindName('CancelUpload'); $openSteam = $w.FindName('OpenSteam')
+$recycleLocal = $w.FindName('RecycleLocal')
 $agreement = $w.FindName('OpenAgreement'); $message = $w.FindName('UploadStatus')
 function Press-Escape {
     $key = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($w), 0, [Windows.Input.Key]::Escape)
@@ -243,6 +244,7 @@ Assert-That ($panel.IsVisible -and !$w.FindName('Main').IsEnabled -and $w.FindNa
     $w.FindName('UploadDescription') -is [Windows.Controls.TextBlock] -and $w.FindName('UploadDescription').Text -ceq 'Track the target and keep your aim steady. (Edited copy of "Smoothsphere" by Player, made with Scenario Tweaker)' -and
     $w.FindName('UploadPrivate').IsChecked -and $submit.Content -eq 'Upload privately' -and $back.IsDefault -and !$submit.IsDefault) 'shortcut previews the saved scenario and credit, defaults to private and Cancel'
 Save-Shot '16-upload'
+Assert-That ($recycleLocal.Visibility -eq 'Collapsed') 'no recycle action before submitting'
 $w.FindName('UploadFriends').IsChecked = $true
 Assert-That ($submit.Content -eq 'Upload for friends') 'friends-only label'
 $w.FindName('UploadPublic').IsChecked = $true
@@ -255,18 +257,34 @@ $steam.Pause = $true
 Press $submit; Press $submit
 Wait-For { $message.Text -like '*25%' } 5
 Press-Escape; Press $back
-Assert-That ($panel.IsVisible -and !$shortcut.IsEnabled -and !$back.IsEnabled -and !$submit.IsVisible -and $message.Text -like '*25%' -and $steam.Creates -eq 1) 'progress is visible, Escape and repeated clicks cannot interrupt or duplicate the upload'
+Assert-That ($panel.IsVisible -and !$shortcut.IsEnabled -and !$back.IsEnabled -and !$submit.IsVisible -and !$recycleLocal.IsVisible -and $message.Text -like '*25%' -and $steam.Creates -eq 1) 'progress is visible, Escape and repeated clicks cannot interrupt or duplicate the upload'
 $steam.Pause = $false
 Wait-For { $back.IsEnabled } 5
 Assert-That ($openSteam.IsVisible -and !$agreement.IsVisible -and !$submit.IsVisible -and $message.Text -like '*online scores*Workshop version*local copy*' -and
     $steam.Title -ceq 'Smoothsphere 50% Bigger 20% Slower' -and $steam.Visibility -eq 'Private' -and $steam.Reads -eq 1 -and $steam.Shutdowns -eq 1 -and
     [IO.File]::ReadAllText($made) -ceq $t) 'verified upload keeps the saved copy and explains online scoring'
 Save-Shot '17-upload-done'
+Wait-Ui 350
+$card = $panel.Children[0]
+$right = 0
+$fits = $card.ActualWidth -le $panel.ActualWidth -and $card.ActualHeight -le $panel.ActualHeight
+foreach ($button in @($back, $recycleLocal, $openSteam)) {
+    $pos = $button.TranslatePoint([Windows.Point]::new(0, 0), $card)
+    if ($button -eq $back) { $top = $pos.Y; $left = $pos.X }
+    $fits = $fits -and $button.IsVisible -and $button.IsEnabled -and $pos.X -ge $right -and $pos.Y -eq $top -and
+        $pos.Y -ge 0 -and $pos.Y + $button.ActualHeight -le $card.ActualHeight -and $button.ActualWidth -gt 0 -and
+        $button.ActualWidth -ge $button.DesiredSize.Width - $button.Margin.Left - $button.Margin.Right
+    $right = $pos.X + $button.ActualWidth
+}
+Assert-That ($fits -and $right -le $card.ActualWidth -and $recycleLocal.Content -ceq 'Recycle local copy' -and
+    $recycleLocal.Style -eq $back.Style -and (Part $recycleLocal 'band') -and (Part $recycleLocal 'rim')) "Close, Recycle local copy and Open in Steam fit one row ($left to $right of $($card.ActualWidth) px) with the shimmer style"
+Assert-That ($w.FindName('UploadHeading').Text -ceq 'Uploaded to Steam' -and $message.Text -like '*leaderboard*') 'the success dialog explains the optional cleanup'
+Save-Shot '20-upload-done-recycle'
 Press $openSteam; Press $submit
 Assert-That ($steam.Opened -eq 1 -and $steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::Item) -and $steam.Creates -eq 1) 'opens the exact item through the injected link handler, no resubmit'
 Press $back
 Press $shortcut; Press $submit
-Assert-That ($panel.IsVisible -and $openSteam.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 1) 'reopening a private upload keeps its link without creating a duplicate'
+Assert-That ($panel.IsVisible -and $openSteam.IsVisible -and $recycleLocal.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 1) 'reopening a private upload keeps its link and recycle action without creating a duplicate'
 Press $back
 $w.FindName('SizeBox').Text = '150,5'; Wait-Ui 100; Assert-That ($name.Text -like '*50.5% Bigger*') 'accepts a comma in numbers'
 Assert-That (!$shortcut.IsVisible) 'editing clears the previous success shortcut'
@@ -341,12 +359,12 @@ Assert-That ($panel.IsVisible -and $w.FindName('UploadName').Text -ceq $list.Sel
 Press $back
 $steam.Mode = 'steam'
 Press $upload; Press $submit; Wait-For { $back.IsEnabled } 5
-Assert-That ($message.Text -like '*already*' -and !$openSteam.IsVisible -and !$agreement.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 1) 'duplicate error has no item, agreement or second submission'
+Assert-That ($message.Text -like '*already*' -and !$openSteam.IsVisible -and !$agreement.IsVisible -and !$submit.IsVisible -and !$recycleLocal.IsVisible -and $steam.Creates -eq 1) 'duplicate error has no item, agreement, recycle or second submission'
 Press $back
 $steam.Mode = 'submit-legal'
 Press $upload; $w.FindName('UploadFriends').IsChecked = $true; Press $submit; Wait-For { $back.IsEnabled } 5
 Assert-That ($message.Text -like '*agreement*created item*' -and $message.Text.Contains([string][TestWorkshop]::Item) -and $agreement.IsVisible -and
-    $openSteam.IsVisible -and $steam.Visibility -eq 'FriendsOnly' -and $steam.Creates -eq 2) 'partial upload shows the returned item and agreement actions'
+    $openSteam.IsVisible -and !$recycleLocal.IsVisible -and $steam.Visibility -eq 'FriendsOnly' -and $steam.Creates -eq 2) 'partial upload shows the returned item and agreement actions without recycle'
 Press $agreement
 Assert-That ($steam.Link -eq 'https://steamcommunity.com/sharedfiles/workshoplegalagreement') 'agreement link uses the injected opener'
 Press $openSteam; Press $back
@@ -359,7 +377,7 @@ $steam.Mode = 'private'
 Press $upload; Press $submit; Wait-For { $back.IsEnabled } 5
 Assert-That ($w.FindName('UploadHeading').Text -eq 'Existing Workshop item' -and $message.Text -like '*already uploaded*' -and
     $message.Text -notlike '*created item*' -and $message.Text.Contains([string][TestWorkshop]::ExistingItem) -and
-    $openSteam.IsVisible -and !$agreement.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 2) 'an earlier private upload shows its existing ID without claiming a new upload'
+    $openSteam.IsVisible -and $recycleLocal.IsVisible -and !$agreement.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 2) 'an earlier private upload shows its existing ID and offers recycle without claiming a new upload'
 Press $openSteam; Press $back
 Assert-That ($steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::ExistingItem)) 'Open in Steam targets the earlier private item'
 $list.SelectedIndex = 0
@@ -494,14 +512,84 @@ $search.Text = ''; Wait-Ui 500
 Assert-That ($w.FindName('EmptyTitle').Text -eq 'Pick a scenario' -and $list.Items.Count -eq 1 -and $online.Fetches -eq 2) 'My tweaks clears the pending online message and cancels the download before it starts'
 $local.IsChecked = $true
 Assert-That ($filter.IsVisible -and $filter.IsChecked -and $list.Items.Count -eq 1) 'On this PC remembers the checkbox setting across tabs'
+
+# The previous batch and its simulated Workshop links stay intact. Use fresh copies for cleanup.
+$bad = $lib.SaveCopy($source, 'Unverified upload', [ScenarioTweaker.Change]::new(), $source.Targets)
+$good = $lib.SaveCopy($source, 'Verified upload', [ScenarioTweaker.Change]::new(), $source.Targets)
+Press $refresh; Wait-For { $list.Items.Count -eq 3 } 10
+$steam.Mode = 'bad-metadata'
+$list.SelectedItem = @($list.Items | Where-Object Path -eq $bad.Path)[0]
+Press $upload; Press $submit; Wait-For { $back.IsEnabled } 5
+Press $recycleLocal
+Assert-That ($w.FindName('UploadHeading').Text -ceq 'Upload incomplete' -and $message.Text -like '*leaderboard metadata*' -and
+    !$recycleLocal.IsVisible -and $openSteam.IsVisible -and [IO.File]::Exists($bad.Path)) 'failed metadata verification keeps the item link and cannot recycle the local copy'
+Press $back
+$steam.Mode = ''
+$list.SelectedItem = @($list.Items | Where-Object Path -eq $good.Path)[0]
+$bytes = [IO.File]::ReadAllBytes($good.Path)
+$binCount = @(Get-ChildItem -LiteralPath $bin).Count
+Press $upload; Press $submit; Wait-For { $back.IsEnabled } 5
+Assert-That ($recycleLocal.IsVisible -and $editor.IsVisible -and $w.Tag -eq $good.Path -and [IO.File]::Exists($good.Path)) 'the uploaded copy stays in the editor until recycle is clicked'
+$locked = [IO.File]::Open($good.Path, 'Open', 'Read', 'None')
+try {
+    Press $recycleLocal; Wait-For { $back.IsEnabled } 5
+    Assert-That ($message.Text -ceq "The file is in use or can't be read." -and $recycleLocal.IsEnabled -and $openSteam.IsEnabled -and
+        $back.IsEnabled -and $editor.IsVisible -and $w.Tag -eq $good.Path) 'a locked copy reports the exact reason and leaves the editor and actions available'
+}
+finally { $locked.Dispose() }
+$opened = $steam.Opened
+Press $openSteam; Press $back
+Assert-That (!$panel.IsVisible -and $steam.Opened -eq ($opened + 1) -and $steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::Item)) 'Steam and Close work after a skipped recycle'
+Press $upload
+[IO.File]::AppendAllText($good.Path, "Modified=1")
+Press $recycleLocal; Wait-For { $back.IsEnabled } 5
+Assert-That ($message.Text -ceq 'The file has changed.' -and [IO.File]::Exists($good.Path) -and
+    @(Get-ChildItem -LiteralPath $bin).Count -eq $binCount) 'a changed copy fails the original fingerprint check'
+[IO.File]::WriteAllBytes($good.Path, $bytes)
+Press $recycleLocal; Press $recycleLocal; Press-Escape; Press $back; $w.Close()
+Assert-That ($w.IsVisible -and $panel.IsVisible -and !$recycleLocal.IsEnabled -and !$back.IsEnabled) 'recycling blocks double clicks, Escape, Close and window exit'
+Wait-For { $back.IsEnabled } 10
+$moved = Join-Path $bin ([IO.Path]::GetFileName($good.Path))
+Assert-That ($message.Text -ceq "Local copy moved to the Recycle Bin. Select the Workshop version in KovaaK's for online scores." -and
+    !$recycleLocal.IsVisible -and !$editor.IsVisible -and $null -eq $w.Tag -and $list.Items.Count -eq 2 -and
+    $list.Items.Path -notcontains $good.Path -and ![IO.File]::Exists($good.Path) -and [IO.File]::Exists($bad.Path) -and [IO.File]::Exists($extra.Path) -and
+    @(Get-ChildItem -LiteralPath $bin).Count -eq ($binCount + 1) -and [Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($moved), $bytes)) 'only the exact uploaded bytes moved, the list refreshed and its editor cleared'
+$opened = $steam.Opened
+Press $openSteam; Press $back
+Assert-That (!$panel.IsVisible -and $steam.Opened -eq ($opened + 1) -and $steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::Item)) 'Steam and Close still work after recycling'
+$new = [ScenarioTweaker.Change]::new(); $new.Size = 1.5
+$replacement = $lib.SaveCopy($source, $good.Name, $new, $source.Targets)
+Press $refresh; Wait-For { $list.Items.Count -eq 3 } 10
+$list.SelectedItem = @($list.Items | Where-Object Path -eq $replacement.Path)[0]
+Press $upload
+Assert-That ($panel.IsVisible -and $openSteam.IsVisible -and !$recycleLocal.IsVisible) 'a different copy reusing an uploaded name gets the old link but no recycle action'
+Press $back
+
+# The upload shortcut belongs to the new copy, while its source is still being edited.
+$w.FindName('SizeBox').Text = '125'
+$name.Text = 'Shortcut copy'
+Press $create
+$quick = Join-Path $lib.ScenarioFolder 'Shortcut copy.sce'
+Press $shortcut; Press $submit; Wait-For { $back.IsEnabled } 5
+Assert-That ($recycleLocal.IsVisible -and $w.Tag -eq $replacement.Path -and [IO.File]::Exists($quick)) 'the shortcut offers to recycle the newly saved copy'
+Press $recycleLocal; Wait-For { $back.IsEnabled } 10
+Assert-That (![IO.File]::Exists($quick) -and [IO.File]::Exists($replacement.Path) -and $w.Tag -eq $replacement.Path -and
+    $editor.IsVisible -and !$shortcut.IsVisible -and $name.Text -ceq 'Shortcut copy' -and $list.Items.Count -eq 3) 'shortcut cleanup keeps the source and its draft and clears the obsolete shortcut'
+Press $back
+Assert-That ($create.IsEnabled) 'the editor can save that name again after cleanup'
+
 # Closing the window ends a running Steam worker, so Steam never keeps counting KovaaK's as open.
 $progress = [Collections.Concurrent.ConcurrentQueue[string]]::new()
 $pending = [Background]::Upload([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'hang')), $lib, $extra, $progress)
 Wait-For { $progress -contains 'Uploading... 25%' } 30
+$queuedProgress = [Collections.Concurrent.ConcurrentQueue[string]]::new()
+$queued = [Background]::Upload([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'ok')), $lib, $extra, $queuedProgress)
 $running = Count-Workers
 $w.Close()
 $ended = $pending.Wait(5000)
-Assert-That ($running -eq 1 -and $ended -and $pending.Result.Problem -like 'Steam stopped before it finished.*may have created*' -and !(Count-Workers)) 'closing the window ends the running Steam worker at once'
+Assert-That ($progress -contains 'Uploading... 25%' -and $running -eq 1 -and $ended -and $pending.Result.Problem -ceq 'Steam stopped before it finished.' -and
+    $pending.Result.ItemId -eq [TestWorkshop]::Item -and !(Count-Workers)) 'closing the window ends the running Steam worker at once and keeps its item ID'
+Assert-That ($queued.Wait(5000) -and $queued.Result.Problem -eq 'Scenario Tweaker is closing.' -and $queuedProgress.IsEmpty -and !(Count-Workers)) 'a queued request never starts after the window closes'
 $w2 = [ScenarioTweaker.MainView]::new($null).Window; $w = $w2; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.ShowActivated = $false; $w.Show(); Wait-Ui 400; Save-Shot '7-notfound'; $w.Close()
 }
 finally {

@@ -21,8 +21,13 @@ namespace ScenarioTweaker
         [STAThread]
         public static int Main(string[] args)
         {
+            return Run(args, () => new WorkshopUpload(new SteamFetcher.NativeWorkshop(), OnlineList.Titles));
+        }
+
+        internal static int Run(string[] args, Func<WorkshopUpload> uploads)
+        {
             // A hidden copy the window started to talk to Steam: no window, one job, then exit.
-            if (args.Length == 1 && args[0] == SteamWorker.Flag) return SteamWorker.Serve();
+            if (args.Length == 1 && args[0] == SteamWorker.Flag) return SteamWorker.Serve(uploads);
             var app = new Application();
             app.DispatcherUnhandledException += (s, e) =>
             {
@@ -106,7 +111,7 @@ namespace ScenarioTweaker
         ListBox list;
         Slider sizeSlider, speedSlider;
         TextBlock status;
-        Button create, delete, upload, uploadThis;
+        Button create, delete, upload, uploadThis, recycleLocal;
         CheckBox madeByTweaker;
         List<ScenarioInfo> pendingDelete;
         readonly Func<string, bool> recycle;
@@ -114,9 +119,10 @@ namespace ScenarioTweaker
         readonly Action<string> openLink;
         readonly Func<string, int, OnlinePage> onlineSearch;
         readonly Func<string, ScenarioInfo, string> fetch;
-        ScenarioInfo lastCopy, pendingUpload;
+        class WorkshopItem { public ScenarioInfo Copy; public UploadResult Result; }
+        ScenarioInfo lastCopy, pendingUpload, uploadedCopy;
         UploadResult uploadResult;
-        readonly Dictionary<string, UploadResult> workshopItems = new Dictionary<string, UploadResult>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, WorkshopItem> workshopItems = new Dictionary<string, WorkshopItem>(StringComparer.OrdinalIgnoreCase);
         bool uploading;
 
         T Get<T>(string name) where T : class { return (T)Window.FindName(name); }
@@ -163,6 +169,8 @@ namespace ScenarioTweaker
                 Get<RadioButton>(name).Checked += (s, e) => UpdateUploadAction();
             Get<Button>("CancelUpload").Click += (s, e) => CloseUpload();
             Get<Button>("ConfirmUpload").Click += (s, e) => ConfirmUpload();
+            recycleLocal = Get<Button>("RecycleLocal");
+            recycleLocal.Click += (s, e) => RecycleUploadedCopy();
             Get<Button>("OpenSteam").Click += (s, e) => OpenLink(uploadResult.ItemLink);
             Get<Button>("OpenAgreement").Click += (s, e) => OpenLink("https://steamcommunity.com/sharedfiles/workshoplegalagreement");
             Window.Closing += (s, e) => { if (uploading) e.Cancel = true; };
@@ -354,14 +362,9 @@ namespace ScenarioTweaker
                 // until the list is fresh, including while Windows processes messages.
                 await Task.Yield();
                 var results = library.Delete(selected, recycle);
-                if (results.Any(r => r.Recycled && string.Equals(Window.Tag as string, r.Item.Path, StringComparison.OrdinalIgnoreCase)))
-                    ShowMessage("Pick a scenario", "Choose one on the left, then make its targets bigger, smaller, faster or slower.");
                 list.UnselectAll();
-                var items = await Task.Run(() => library.List());
+                await RefreshAfterDelete(results, mine);
                 if (mine != loadNumber) return;
-                all = items;
-                Filter();
-                if (current != null) Update();
                 var skipped = results.Where(r => !r.Recycled).ToList();
                 text.Text = "Moved " + (results.Count - skipped.Count) + " to the Recycle Bin.";
                 if (skipped.Count > 0)
@@ -370,6 +373,17 @@ namespace ScenarioTweaker
                 report.Visibility = Visibility.Visible;
             }
             finally { CloseDelete(); }
+        }
+
+        async Task RefreshAfterDelete(List<DeleteResult> results, int mine)
+        {
+            if (results.Any(r => r.Recycled && string.Equals(Window.Tag as string, r.Item.Path, StringComparison.OrdinalIgnoreCase)))
+                ShowMessage("Pick a scenario", "Choose one on the left, then make its targets bigger, smaller, faster or slower.");
+            var items = await Task.Run(() => library.List());
+            if (mine != loadNumber) return;
+            all = items;
+            Filter();
+            Update();
         }
 
         void Message(string title, string text, bool folder)
@@ -630,6 +644,8 @@ namespace ScenarioTweaker
         {
             if (IsOnline || list.SelectedItems.Count > 1 || !Library.CanUpload(item) || !Get<Grid>("Main").IsEnabled) return;
             pendingUpload = item;
+            uploadedCopy = null;
+            recycleLocal.Visibility = Visibility.Collapsed;
             uploadResult = null;
             Get<Grid>("Main").IsEnabled = false;
             Get<Grid>("UploadDialog").Visibility = Visibility.Visible;
@@ -638,10 +654,13 @@ namespace ScenarioTweaker
             Get<TextBlock>("UploadName").Text = item.Name;
             Get<TextBlock>("UploadLinkError").Visibility = Visibility.Collapsed;
             // Private and unfinished items may never appear in a public search.
-            UploadResult existing;
+            WorkshopItem existing;
             if (workshopItems.TryGetValue(item.Name, out existing))
             {
-                ShowUploadResult(existing);
+                // A new copy can reuse the title. Keep the link, but never offer to recycle its replacement.
+                bool same = string.Equals(existing.Copy.Path, item.Path, StringComparison.OrdinalIgnoreCase) &&
+                    existing.Copy.Fingerprint.SequenceEqual(item.Fingerprint);
+                ShowUploadResult(existing.Result, same ? existing.Copy : null);
                 Get<TextBlock>("UploadHeading").Text = "Existing Workshop item";
                 return;
             }
@@ -665,7 +684,8 @@ namespace ScenarioTweaker
         void CloseUpload()
         {
             if (uploading) return;
-            pendingUpload = null;
+            pendingUpload = uploadedCopy = null;
+            recycleLocal.Visibility = Visibility.Collapsed;
             Get<Grid>("UploadDialog").Visibility = Visibility.Collapsed;
             Get<Grid>("Main").IsEnabled = true;
             list.Focus();
@@ -685,11 +705,11 @@ namespace ScenarioTweaker
             var result = await Task.Run(() => uploader.Upload(library, copy, visibility,
                 message => Window.Dispatcher.Invoke(() => { progress.Text = message; })));
             uploading = false;
-            if (result.ItemId != 0) workshopItems[copy.Name] = result;
-            ShowUploadResult(result);
+            if (result.ItemId != 0) workshopItems[copy.Name] = new WorkshopItem { Copy = copy, Result = result };
+            ShowUploadResult(result, copy);
         }
 
-        void ShowUploadResult(UploadResult result)
+        void ShowUploadResult(UploadResult result, ScenarioInfo copy = null)
         {
             pendingUpload = null;
             uploadResult = result;
@@ -697,14 +717,44 @@ namespace ScenarioTweaker
             Get<Button>("OpenSteam").Visibility = result.ItemId != 0 ? Visibility.Visible : Visibility.Collapsed;
             Get<Button>("OpenAgreement").Visibility = result.NeedsAgreement ? Visibility.Visible : Visibility.Collapsed;
             bool done = result.Problem == null;
+            uploadedCopy = (done || result.AlreadyUploaded) && copy != null && File.Exists(copy.Path) ? copy : null;
+            recycleLocal.Visibility = uploadedCopy == null ? Visibility.Collapsed : Visibility.Visible;
             Get<TextBlock>("UploadHeading").Text = result.AlreadyUploaded ? "Existing Workshop item" : done ? "Uploaded to Steam" : "Upload incomplete";
             Get<TextBlock>("UploadStatus").Text = done ?
-                "For online scores, select the Workshop version in KovaaK's. Your local copy is still here." :
+                "For online scores, select the Workshop version in KovaaK's." +
+                (uploadedCopy == null ? "" : " Move your local copy to the Recycle Bin to avoid a leaderboard conflict.") :
                 result.Problem + (result.ItemId == 0 || result.AlreadyUploaded ? "" : "\nSteam created item " + result.ItemId + ". Check it before uploading again.");
             var close = Get<Button>("CancelUpload");
             close.Content = "Close";
             close.IsEnabled = true;
             close.Focus();
+        }
+
+        async void RecycleUploadedCopy()
+        {
+            if (uploading || uploadedCopy == null) return;
+            var close = Get<Button>("CancelUpload");
+            var message = Get<TextBlock>("UploadStatus");
+            uploading = true;
+            recycleLocal.IsEnabled = close.IsEnabled = false;
+            message.Text = "Moving the local copy to the Recycle Bin...";
+            try
+            {
+                await Task.Yield();
+                var results = library.Delete(new[] { uploadedCopy }, recycle);
+                var result = results[0];
+                message.Text = result.Problem ?? "Local copy moved to the Recycle Bin. Select the Workshop version in KovaaK's for online scores.";
+                if (!result.Recycled && File.Exists(uploadedCopy.Path)) return;
+                uploadedCopy = null;
+                recycleLocal.Visibility = Visibility.Collapsed;
+                await RefreshAfterDelete(results, ++loadNumber);
+            }
+            finally
+            {
+                uploading = false;
+                recycleLocal.IsEnabled = close.IsEnabled = true;
+                close.Focus();
+            }
         }
 
         void OpenLink(string link)

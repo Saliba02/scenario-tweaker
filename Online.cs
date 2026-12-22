@@ -1,6 +1,5 @@
 // Finds scenarios in KovaaK's online list and asks the Steam program to fetch them.
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -167,7 +166,7 @@ namespace ScenarioTweaker
     public class WorkshopDetails
     {
         public ulong ItemId;
-        public string Title, Tags;
+        public string Title, Tags, Metadata;
         public WorkshopVisibility Visibility;
         public int ContentBytes, PreviewBytes;
         public bool HasPreview;
@@ -183,6 +182,7 @@ namespace ScenarioTweaker
         bool StartItemUpdate(ulong id);
         bool SetTitle(string title);
         bool SetDescription(string description);
+        bool SetMetadata(string metadata);
         bool SetVisibility(WorkshopVisibility visibility);
         bool SetTag(string tag);
         bool SetContent(string folder);
@@ -210,8 +210,9 @@ namespace ScenarioTweaker
         readonly Func<string, int, TitlePage> online;
         readonly int submitSeconds;
         readonly SteamWorker worker;
+        internal Action<UploadResult> ItemKnown;
 
-        // The window's uploader. Every step runs in a separate, short-lived worker process.
+        // The window runs each complete upload in one short-lived worker process.
         public WorkshopUpload() : this(new SteamWorker()) { }
 
         public WorkshopUpload(SteamWorker worker) { this.worker = worker; }
@@ -287,6 +288,7 @@ namespace ScenarioTweaker
             {
                 result.AlreadyUploaded = true;
                 result.ItemId = existing;
+                if (ItemKnown != null) ItemKnown(result);
                 throw new OnlineException("You already uploaded this scenario. Workshop item " + existing + ".");
             }
             if (FindWorkshopTitle(title, false) != 0)
@@ -328,14 +330,14 @@ namespace ScenarioTweaker
                     {
                         CheckName(name, result);
                         report("Preparing files...");
-                        library.WithUpload(copy, Look.SavePreview, (saved, content, preview) =>
+                        library.WithUpload(copy, Look.SavePreview, (saved, content, preview, metadata) =>
                         {
                             if (saved.Name != name) throw new OnlineException("The name changed. Check your copy again.");
                             if (saved.Description.Contains('\0') || Encoding.UTF8.GetByteCount(saved.Description) >= 8000)
                                 throw new OnlineException("Steam can't accept the saved description. Nothing was created.");
                             report(Sending);
                             requested = true;
-                            Publish(result, saved, visibility, content, preview, report);
+                            Publish(result, saved, visibility, content, preview, metadata, report);
                         });
                     }
                     finally { steam.Shutdown(); }
@@ -349,18 +351,22 @@ namespace ScenarioTweaker
             return result;
         }
 
-        void Publish(UploadResult result, Scenario saved, WorkshopVisibility visibility, string content, string preview, Action<string> report)
+        void Publish(UploadResult result, Scenario saved, WorkshopVisibility visibility, string content, string preview,
+            string metadata, Action<string> report)
         {
             // CreateItemResult_t: result, padding, published file ID, agreement flag.
             byte[] created = Wait(steam.CreateItem(), 3403, 24, 60, null);
             ulong id = BitConverter.ToUInt64(created, 8);
             if (id != 0 && id != ulong.MaxValue) result.ItemId = id;
             result.NeedsAgreement = created[16] != 0;
+            // Steam's Stop button can end this process before it returns the final result.
+            if (ItemKnown != null) ItemKnown(result);
             if (result.NeedsAgreement) throw new OnlineException("Accept Steam's Workshop agreement to continue.");
             if (BitConverter.ToInt32(created, 0) != 1 || result.ItemId == 0)
                 throw new OnlineException("Steam couldn't confirm the new item.");
             if (!steam.StartItemUpdate(id) || !steam.SetTitle(saved.Name) || !steam.SetDescription(saved.Description) ||
-                !steam.SetVisibility(visibility) || !steam.SetTag("Scenario") || !steam.SetContent(content) || !steam.SetPreview(preview))
+                !steam.SetMetadata(metadata) || !steam.SetVisibility(visibility) || !steam.SetTag("Scenario") ||
+                !steam.SetContent(content) || !steam.SetPreview(preview))
                 throw new OnlineException("Steam refused the scenario or its settings. The files weren't submitted.");
 
             // SubmitItemUpdateResult_t: result, agreement flag, padding, published file ID.
@@ -375,6 +381,7 @@ namespace ScenarioTweaker
                 last = percent;
             });
             result.NeedsAgreement = submitted[4] != 0;
+            if (result.NeedsAgreement && ItemKnown != null) ItemKnown(result);
             if (result.NeedsAgreement) throw new OnlineException("Accept Steam's Workshop agreement, then check the item in Steam.");
             if (BitConverter.ToInt32(submitted, 0) != 1 || BitConverter.ToUInt64(submitted, 8) != id)
                 throw new OnlineException("Steam didn't confirm the upload.");
@@ -385,6 +392,8 @@ namespace ScenarioTweaker
                 !(item.Tags ?? "").Split(',').Any(tag => tag.Trim() == "Scenario") ||
                 item.ContentBytes <= 0 || item.PreviewBytes <= 0 || !item.HasPreview)
                 throw new OnlineException("Couldn't verify the scenario, visibility and preview on Steam.");
+            if (string.IsNullOrEmpty(item.Metadata) || item.Metadata != metadata)
+                throw new OnlineException("Couldn't verify the scenario's leaderboard metadata on Steam.");
         }
 
         byte[] Wait(ulong call, int callback, int size, int seconds, Action progress)
@@ -406,7 +415,6 @@ namespace ScenarioTweaker
     public static class SteamFetcher
     {
         const string Dll = "steam_api64.dll";
-        const string Kovaaks = "824270";
         const CallingConvention C = CallingConvention.Cdecl;
         internal static readonly object OneAtATime = new object();
 
@@ -489,8 +497,6 @@ namespace ScenarioTweaker
                 throw new OnlineException("The Steam part of KovaaK's is missing or incompatible.");
             try
             {
-                Environment.SetEnvironmentVariable("SteamAppId", Kovaaks);
-                Environment.SetEnvironmentVariable("SteamGameId", Kovaaks);
                 if (!SteamAPI_Init()) throw new OnlineException("Open Steam and sign in, then try again.");
                 return module;
             }
@@ -606,10 +612,13 @@ namespace ScenarioTweaker
             [DllImport(Dll, CallingConvention = C)] static extern ulong SteamAPI_ISteamUser_GetSteamID(IntPtr user);
             [DllImport(Dll, CallingConvention = C)] static extern ulong SteamAPI_ISteamUGC_CreateQueryUGCDetailsRequest(IntPtr ugc, ref ulong id, uint count);
             [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUGC_GetQueryUGCPreviewURL(IntPtr ugc, ulong query, uint index, [Out] byte[] url, uint size);
+            [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUGC_SetReturnMetadata(IntPtr ugc, ulong query, [MarshalAs(UnmanagedType.I1)] bool returnMetadata);
+            [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUGC_GetQueryUGCMetadata(IntPtr ugc, ulong query, uint index, [Out] byte[] metadata, uint size);
             [DllImport(Dll, CallingConvention = C)] static extern ulong SteamAPI_ISteamUGC_CreateItem(IntPtr ugc, uint app, int fileType);
             [DllImport(Dll, CallingConvention = C)] static extern ulong SteamAPI_ISteamUGC_StartItemUpdate(IntPtr ugc, uint app, ulong id);
             [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUGC_SetItemTitle(IntPtr ugc, ulong update, byte[] title);
             [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUGC_SetItemDescription(IntPtr ugc, ulong update, byte[] text);
+            [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUGC_SetItemMetadata(IntPtr ugc, ulong update, byte[] metadata);
             [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUGC_SetItemVisibility(IntPtr ugc, ulong update, int visibility);
             [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUGC_SetItemTags(IntPtr ugc, ulong update, ref SteamParamStringArray tags);
             [DllImport(Dll, CallingConvention = C)] [return: MarshalAs(UnmanagedType.I1)] static extern bool SteamAPI_ISteamUGC_SetItemContent(IntPtr ugc, ulong update, byte[] folder);
@@ -713,11 +722,16 @@ namespace ScenarioTweaker
                 try
                 {
                     int total;
+                    if (!SteamAPI_ISteamUGC_SetReturnMetadata(ugc, q, true))
+                        throw new OnlineException("Steam couldn't request the scenario's leaderboard metadata.");
                     if (Query(q, out total) != 1) throw new OnlineException("Steam hasn't confirmed the new item.");
                     byte[] d = Row(q, 0);
                     var url = new byte[4096];
+                    var meta = new byte[5001];
                     return new WorkshopDetails {
                         ItemId = BitConverter.ToUInt64(d, 0), Title = Text(d, 24, 129),
+                        Metadata = SteamAPI_ISteamUGC_GetQueryUGCMetadata(ugc, q, 0, meta, (uint)meta.Length)
+                            ? Text(meta, 0, meta.Length) : null,
                         Visibility = (WorkshopVisibility)BitConverter.ToInt32(d, 8180), Tags = Text(d, 8187, 1025),
                         ContentBytes = BitConverter.ToInt32(d, 9492), PreviewBytes = BitConverter.ToInt32(d, 9496),
                         HasPreview = SteamAPI_ISteamUGC_GetQueryUGCPreviewURL(ugc, q, 0, url, (uint)url.Length) && url[0] != 0
@@ -735,6 +749,7 @@ namespace ScenarioTweaker
 
             public bool SetTitle(string title) { return SteamAPI_ISteamUGC_SetItemTitle(ugc, update, Utf8(title)); }
             public bool SetDescription(string text) { return SteamAPI_ISteamUGC_SetItemDescription(ugc, update, Utf8(text)); }
+            public bool SetMetadata(string metadata) { return SteamAPI_ISteamUGC_SetItemMetadata(ugc, update, Utf8(metadata)); }
             public bool SetVisibility(WorkshopVisibility value) { return SteamAPI_ISteamUGC_SetItemVisibility(ugc, update, (int)value); }
             public bool SetTag(string tag)
             {
@@ -776,7 +791,7 @@ namespace ScenarioTweaker
 
     // Runs Steam work in a hidden, short-lived copy of this program. Steam counts whichever
     // process connects as KovaaK's until that process exits, so the window never connects itself.
-    // One JSON request goes in on stdin; progress, then a result or an error, come back on stdout.
+    // One JSON request goes in on stdin. Progress and known item IDs precede the final result or error.
     public sealed class SteamWorker
     {
         internal const string Flag = "--steam-worker";
@@ -784,6 +799,7 @@ namespace ScenarioTweaker
         static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
         static readonly object activeLock = new object();
         static Process active;
+        static bool closing;
         internal static bool InWorker { get; private set; }
 
         readonly string program, arguments;
@@ -798,10 +814,14 @@ namespace ScenarioTweaker
             this.limit = limit;
         }
 
-        // Ends the running worker, if there is one. The window calls this when it closes.
+        // A request may still be waiting for OneAtATime when the window closes.
         public static void StopAll()
         {
-            lock (activeLock) Kill(active);
+            lock (activeLock)
+            {
+                closing = true;
+                Kill(active);
+            }
         }
 
         static void Kill(Process process)
@@ -815,55 +835,81 @@ namespace ScenarioTweaker
         // The worker has exited, or has been ended, by the time this returns.
         public Dictionary<string, object> Run(Dictionary<string, object> request, Action<string> progress)
         {
+            return Run(request, progress, null);
+        }
+
+        Dictionary<string, object> Run(Dictionary<string, object> request, Action<string> progress, Action<UploadResult> itemKnown)
+        {
             lock (SteamFetcher.OneAtATime)
             using (var process = new Process())
             {
-                var lines = new BlockingCollection<string>();
                 process.StartInfo = new ProcessStartInfo(program, arguments) {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
                     RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = Utf8, StandardErrorEncoding = Utf8 };
-                process.OutputDataReceived += (s, e) =>
-                {
-                    try { if (e.Data == null) lines.CompleteAdding(); else lines.Add(e.Data); }
-                    catch (InvalidOperationException) { }
-                };
+                process.StartInfo.EnvironmentVariables["SteamAppId"] = process.StartInfo.EnvironmentVariables["SteamGameId"] = "824270";
                 process.ErrorDataReceived += (s, e) => { };     // read so it never fills up; never shown
-                try
+                lock (activeLock)
                 {
+                    if (closing) throw new OnlineException("Scenario Tweaker is closing.");
                     try { process.Start(); }
                     catch (Win32Exception) { throw new OnlineException("The app couldn't start its Steam helper."); }
-                    lock (activeLock) active = process;
-                    process.BeginOutputReadLine();
-                    process.BeginErrorReadLine();
-                    // Stays open: the worker ends itself if this pipe closes before it is done.
-                    byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(request) + "\n");
-                    try { process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length); process.StandardInput.BaseStream.Flush(); }
-                    catch (IOException) { }                     // it already stopped; the missing answer says so
-                    var timer = Stopwatch.StartNew();
-                    while (true)
+                    active = process;
+                }
+                try
+                {
+                    // The deadline applies even while writing the request or waiting for the worker to exit.
+                    using (var timeout = new CancellationTokenSource(limit))
+                    using (timeout.Token.Register(() => Kill(process)))
                     {
-                        string line;
-                        TimeSpan left = limit - timer.Elapsed;
-                        if (!lines.TryTake(out line, left > TimeSpan.Zero ? left : TimeSpan.Zero))
-                            throw new OnlineException(lines.IsCompleted ? "Steam stopped before it finished." : "Steam took too long to answer.");
-                        var answer = Read(line);
-                        if (answer == null) continue;
-                        string kind = Field(answer, "Event");
-                        if (kind == "progress") { if (progress != null) progress(Field(answer, "Message")); }
-                        else if (kind == "error") throw new OnlineException(Field(answer, "Message"));
-                        else if (kind == "result") { process.WaitForExit(10000); return answer; }
-                        else throw new OnlineException(Garbled);
+                        Dictionary<string, object> answer;
+                        try { answer = Exchange(process, request, progress, itemKnown); }
+                        catch (IOException) { answer = null; } // worker stopped while a pipe was in use
+                        bool completed = answer != null && process.WaitForExit(10000);
+                        if (timeout.IsCancellationRequested) throw new OnlineException("Steam took too long to answer.");
+                        if (completed)
+                        {
+                            if (Field(answer, "Event") == "error") throw new OnlineException(Field(answer, "Message"));
+                            if (process.ExitCode == 0) return answer;
+                        }
+                        throw new OnlineException("Steam stopped before it finished.");
                     }
                 }
                 finally
                 {
-                    lock (activeLock) active = null;
-                    Kill(process);
-                    try { process.WaitForExit(5000); }
-                    catch (InvalidOperationException) { }
+                    lock (activeLock)
+                    {
+                        Kill(process);
+                        active = null;
+                    }
+                    process.WaitForExit(5000);
                 }
             }
+        }
+
+        static Dictionary<string, object> Exchange(Process process, Dictionary<string, object> request,
+            Action<string> progress, Action<UploadResult> itemKnown)
+        {
+            process.BeginErrorReadLine();
+            // Stays open: the worker ends itself if this pipe closes before it is done.
+            byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(request) + "\n");
+            process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+            process.StandardInput.BaseStream.Flush();
+            string line;
+            while ((line = process.StandardOutput.ReadLine()) != null)
+            {
+                var answer = Read(line);
+                if (answer == null) continue;
+                switch (Field(answer, "Event"))
+                {
+                    case "progress": if (progress != null) progress(Field(answer, "Message")); break;
+                    case "item": if (itemKnown != null) itemKnown(Decode(answer)); break;
+                    case "error":
+                    case "result": return answer;
+                    default: throw new OnlineException(Garbled);
+                }
+            }
+            return null;
         }
 
         // Lines that aren't the worker's own, such as Steam's notes to itself, are skipped.
@@ -887,6 +933,7 @@ namespace ScenarioTweaker
         internal UploadResult Upload(Library library, ScenarioInfo copy, WorkshopVisibility visibility, Action<string> report)
         {
             bool requested = false;
+            var partial = new UploadResult();
             try
             {
                 var answer = Run(new Dictionary<string, object> {
@@ -894,35 +941,37 @@ namespace ScenarioTweaker
                     { "IsMine", copy.IsMine }, { "MadeByTweaker", copy.MadeByTweaker }, { "OnlineId", copy.OnlineId },
                     { "Fingerprint", copy.Fingerprint == null ? null : Convert.ToBase64String(copy.Fingerprint) },
                     { "Visibility", (int)visibility } },
-                    message => { requested |= message.StartsWith(WorkshopUpload.Sending, StringComparison.Ordinal); report(message); });
-                ulong id;
-                object agreement, existing, problem;
-                if (!ulong.TryParse(Field(answer, "ItemId"), NumberStyles.None, CultureInfo.InvariantCulture, out id) ||
-                    !answer.TryGetValue("NeedsAgreement", out agreement) || !(agreement is bool) ||
-                    !answer.TryGetValue("AlreadyUploaded", out existing) || !(existing is bool) ||
-                    !answer.TryGetValue("Problem", out problem) || !(problem == null || problem is string))
-                    throw new OnlineException(Garbled);
-                return new UploadResult { ItemId = id, NeedsAgreement = (bool)agreement, AlreadyUploaded = (bool)existing, Problem = (string)problem };
+                    message => { requested |= message.StartsWith(WorkshopUpload.Sending, StringComparison.Ordinal); report(message); },
+                    item => partial = item);
+                return Decode(answer);
             }
-            catch (OnlineException e) { return new UploadResult { Problem = e.Message + (requested ? WorkshopUpload.MayExist : "") }; }
+            catch (OnlineException e) { partial.Problem = e.Message; }
             catch (Exception)
             {
-                return new UploadResult { Problem = requested ? "Couldn't confirm the upload." + WorkshopUpload.MayExist : "Couldn't prepare the upload. Check the saved file and Steam." };
+                partial.Problem = requested ? "Couldn't confirm the upload." : "Couldn't prepare the upload. Check the saved file and Steam.";
             }
+            if (requested && partial.ItemId == 0) partial.Problem += WorkshopUpload.MayExist;
+            return partial;
+        }
+
+        static UploadResult Decode(Dictionary<string, object> answer)
+        {
+            ulong id;
+            object agreement, existing, problem;
+            if (!ulong.TryParse(Field(answer, "ItemId"), NumberStyles.None, CultureInfo.InvariantCulture, out id) ||
+                !answer.TryGetValue("NeedsAgreement", out agreement) || !(agreement is bool) ||
+                !answer.TryGetValue("AlreadyUploaded", out existing) || !(existing is bool) ||
+                !answer.TryGetValue("Problem", out problem) || !(problem == null || problem is string))
+                throw new OnlineException(Garbled);
+            return new UploadResult { ItemId = id, NeedsAgreement = (bool)agreement, AlreadyUploaded = (bool)existing, Problem = (string)problem };
         }
 
         // ---- Inside the worker process ----
 
-        internal static int Serve()
-        {
-            return Serve(Console.OpenStandardInput(), Console.OpenStandardOutput(),
-                () => new WorkshopUpload(new SteamFetcher.NativeWorkshop(), OnlineList.Titles));
-        }
-
-        internal static int Serve(Stream input, Stream output, Func<WorkshopUpload> uploads)
+        internal static int Serve(Func<WorkshopUpload> uploads)
         {
             InWorker = true;
-            var writer = new StreamWriter(output, Utf8) { AutoFlush = true };
+            var writer = new StreamWriter(Console.OpenStandardOutput(), Utf8) { AutoFlush = true };
             // Starts on a fresh line, so a half line printed by Steam can't swallow an event.
             Action<string, Dictionary<string, object>> send = (kind, e) =>
             {
@@ -930,8 +979,9 @@ namespace ScenarioTweaker
                 writer.Write("\n" + new JavaScriptSerializer().Serialize(e) + "\n");
             };
             Func<string, Dictionary<string, object>> message = text => new Dictionary<string, object> { { "Message", text } };
-            var reader = new StreamReader(input, Utf8);
+            var reader = new StreamReader(Console.OpenStandardInput(), Utf8);
             string line = reader.ReadLine();
+            if (line == null) return 1;
             // The window holds this pipe open until it has the answer. If the window goes
             // away first, end right now, so Steam never keeps counting this process.
             new Thread(() =>
@@ -943,7 +993,7 @@ namespace ScenarioTweaker
             try
             {
                 var request = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(line);
-                send("result", Answer(request, uploads, text => send("progress", message(text))));
+                send("result", Answer(request, uploads, text => send("progress", message(text)), item => send("item", Encode(item))));
                 return 0;
             }
             catch (OnlineException e) { send("error", message(e.Message)); }
@@ -951,7 +1001,8 @@ namespace ScenarioTweaker
             return 1;
         }
 
-        static Dictionary<string, object> Answer(Dictionary<string, object> r, Func<WorkshopUpload> uploads, Action<string> report)
+        static Dictionary<string, object> Answer(Dictionary<string, object> r, Func<WorkshopUpload> uploads,
+            Action<string> report, Action<UploadResult> itemKnown)
         {
             string command = Field(r, "Command");
             if (command == "upload")
@@ -961,7 +1012,9 @@ namespace ScenarioTweaker
                 var copy = new ScenarioInfo { Path = Field(r, "Path"), Name = Field(r, "Name"), IsMine = (bool)r["IsMine"],
                     MadeByTweaker = (bool)r["MadeByTweaker"], OnlineId = (int)r["OnlineId"],
                     Fingerprint = fingerprint == null ? null : Convert.FromBase64String((string)fingerprint) };
-                return Encode(uploads().Upload(new Library(Field(r, "Library")), copy, (WorkshopVisibility)(int)r["Visibility"], report));
+                var upload = uploads();
+                upload.ItemKnown = itemKnown;
+                return Encode(upload.Upload(new Library(Field(r, "Library")), copy, (WorkshopVisibility)(int)r["Visibility"], report));
             }
             string game = Field(r, "Game"), name = Field(r, "Name");
             if (command == "check") return Encode(uploads().Check(game, name));

@@ -421,7 +421,7 @@
     <!-- Each dialog's first child is its card: it pops in from 96%. The shadow sits on a plain copy of the card's
          shape behind it, so the text on the card keeps its sharp ClearType rendering. -->
     <Grid x:Name="UploadDialog" Visibility="Collapsed" Background="#99090909" KeyboardNavigation.TabNavigation="Cycle">
-      <Grid Width="470" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+      <Grid Width="500" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
         <Border CornerRadius="12" Background="{StaticResource Card}">
           <Border.Effect><DropShadowEffect Color="Black" BlurRadius="16" ShadowDepth="6" Direction="270" Opacity="0.6"/></Border.Effect>
         </Border>
@@ -448,6 +448,7 @@
               <Button x:Name="CancelUpload" Content="Cancel" IsDefault="True"/>
               <Button x:Name="ConfirmUpload" Content="Upload privately" Margin="8,0,0,0"/>
               <Button x:Name="OpenAgreement" Content="Workshop agreement" Margin="8,0,0,0" Visibility="Collapsed"/>
+              <Button x:Name="RecycleLocal" Content="Recycle local copy" Margin="8,0,0,0" Visibility="Collapsed"/>
               <Button x:Name="OpenSteam" Content="Open in Steam" Margin="8,0,0,0" Visibility="Collapsed"/>
             </StackPanel>
           </StackPanel>

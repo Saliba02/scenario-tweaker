@@ -1,6 +1,6 @@
 # Checks the editing code against every scenario on this PC.
 # Only reads the KovaaK's folders; test copies go to a temporary folder.
-param([switch]$DeleteOnly, [switch]$UploadOnly, [switch]$UploadFixture, [string]$WorkerHost)
+param([switch]$DeleteOnly, [switch]$UploadOnly, [switch]$UploadFixture)
 $ErrorActionPreference = 'Stop'
 $core = [IO.File]::ReadAllText("$PSScriptRoot\Core.cs")
 
@@ -8,7 +8,7 @@ $fails = 0
 function Assert-That($ok, $what) { if (-not $ok) { $script:fails++; Write-Output "FAIL: $what" } }
 
 # Shared with the window test. Only Steam and the online list are simulated.
-if ($UploadOnly -or $UploadFixture -or $WorkerHost) {
+if ($UploadOnly -or $UploadFixture) {
     Add-Type -AssemblyName PresentationCore, WindowsBase
     $app = [Reflection.Assembly]::LoadFrom("$PSScriptRoot\Scenario Tweaker.exe")
     function Add-TestCode([string]$code) {
@@ -20,7 +20,7 @@ if ($UploadOnly -or $UploadFixture -or $WorkerHost) {
         $compiled = $compiler.CompileAssemblyFromSource($parameters, $code)
         if ($compiled.Errors.HasErrors) { throw (($compiled.Errors | ForEach-Object { "Line $($_.Line): $($_.ErrorText)" }) -join [Environment]::NewLine) }
     }
-    Add-TestCode @'
+    $workshopFixture = @'
 using System;
 using System.IO;
 using System.Linq;
@@ -45,7 +45,7 @@ public class TestWorkshop : IWorkshop
     public const ulong Item = 42;
     public const ulong ExistingItem = 4000000042;
     string requestedTitle;
-    public string Mode, Title, Description, Tag, Content, Preview, Link;
+    public string Mode, Title, Description, Metadata, Tag, Content, Preview, Link;
     public int Creates, Starts, Submits, Reads, Inits, Shutdowns, Requests, UploadPolls, Opened;
     public int PublishedPages, SearchPages;
     public WorkshopVisibility Visibility;
@@ -65,7 +65,12 @@ public class TestWorkshop : IWorkshop
         if (Mode == "init") throw new OnlineException("Offline");
         Inits++;
     }
-    public void Shutdown() { Shutdowns++; }
+    public bool ExitOnShutdown;
+    public void Shutdown()
+    {
+        Shutdowns++;
+        if (ExitOnShutdown) Environment.Exit(1);
+    }
 
     public TitlePage Online(string title, int page)
     {
@@ -127,6 +132,7 @@ public class TestWorkshop : IWorkshop
     public bool StartItemUpdate(ulong id) { Starts++; return id == Item && Mode != "start"; }
     public bool SetTitle(string title) { Title = title; return Mode != "title"; }
     public bool SetDescription(string text) { Description = text; return Mode != "description"; }
+    public bool SetMetadata(string metadata) { Metadata = metadata; return Mode != "metadata"; }
     public bool SetVisibility(WorkshopVisibility value) { Visibility = value; return Mode != "visibility"; }
     public bool SetTag(string tag) { Tag = tag; return Mode != "tag"; }
     public bool SetContent(string folder) { Content = folder; return Mode != "content"; }
@@ -171,6 +177,7 @@ public class TestWorkshop : IWorkshop
         bool create = call == 11;
         if (create ? callback != 3403 || size != 24 : call != 12 || callback != 3404 || size != 16)
             throw new Exception("Wrong callback.");
+        if (create && Mode == "hang-before-id") return null;
         if (!create)
         {
             UploadPolls++;
@@ -189,6 +196,8 @@ public class TestWorkshop : IWorkshop
         return new WorkshopDetails {
             ItemId = Mode == "bad-id" ? id + 1 : id,
             Title = Mode == "bad-title" ? "Other" : Title,
+            Metadata = Mode == "no-metadata" ? null : Mode == "bad-empty-metadata" ? "" :
+                Mode == "bad-metadata" ? Metadata.ToUpperInvariant() : Metadata,
             Visibility = Mode == "bad-visibility" ? WorkshopVisibility.Public : Visibility,
             Tags = Mode == "bad-tag" ? "OtherScenario" : "Extra, " + Tag,
             ContentBytes = Mode == "empty" ? 0 : Staged.Length,
@@ -215,6 +224,62 @@ public class TestWorkshop : IWorkshop
         var steam = new TestWorkshop();
         var result = steam.Run(lib, copy);
         Check(result.Problem != null && result.ItemId == 0 && steam.Creates == 0 && steam.Requests == 0, step);
+    }
+
+    static ScenarioInfo Fixture(Library lib, string name, string header)
+    {
+        var source = new Scenario(Encoding.UTF8.GetBytes("Name=Original\r\n" + header +
+            "\r\n[Character Profile]\r\nName=Player\r\nAimTypeTag=Ignore me\r\nDifficultyTag=5\r\n"));
+        return lib.SaveCopy(source, name, new Change(), new Target[0]);
+    }
+
+    static void CheckMetadata(Library lib, string name, string header, string expected)
+    {
+        var copy = Fixture(lib, name, header);
+        var steam = new TestWorkshop();
+        var result = steam.Run(lib, copy);
+        Check(result.Problem == null && steam.Staged.SequenceEqual(File.ReadAllBytes(copy.Path)), name + " staging");
+        string hash;
+        using (var md5 = System.Security.Cryptography.MD5.Create())
+            hash = string.Concat(md5.ComputeHash(steam.Staged).Select(b => b.ToString("x2")));
+        Check(steam.Metadata == expected.Replace("{md5}", hash) &&
+            steam.Metadata.Split(new[] { ",\t" }, StringSplitOptions.None).Length == 12 &&
+            Encoding.UTF8.GetByteCount(steam.Metadata) <= 4999, name + " metadata");
+    }
+
+    static void CheckLeaderboard(Library lib)
+    {
+        CheckMetadata(lib, "PRVL Boingsphere Hard",
+            "DifficultyTag=4\r\nIsChallenge=True\r\nAimTypeTag=Tracking\r\nAimSubTypeTag=Smoothness\r\n" +
+            "AimTypeFlicking=false\r\nAimTypeProjectile=false\r\nAimTypePlayerMovement=false\r\nSearchTags=wobin, Tracking, Precise, Smoothbot",
+            ",\t,\t4,\t,\ttrue,\t{md5},\tTracking,\tSmoothness,\tfalse,\tfalse,\tfalse,\twobin, Tracking, Precise, Smoothbot");
+        CheckMetadata(lib, "Legacy", "GameTag=Quake\nWeaponHeroTag=Railgun\nAuthorsTag=Ren\u00e9\nIsChallenge=FaLsE",
+            "Quake,\tRailgun,\t3,\tRen\u00e9,\tfalse,\t{md5},\tOther,\tOther,\tfalse,\tfalse,\tfalse,\t");
+        CheckMetadata(lib, "Sanitized", "GameTag=  A,\tB\0C  \r\nWeaponHeroTag=\tA\tB\nDifficultyTag=6\nAuthorsTag= P\tQ \n" +
+            "AimTypeTag= \t\nAimSubTypeTag=X\tY\nAimTypeFlicking=TRUE\nAimTypeProjectile=yes\nAimTypePlayerMovement=tRuE\n" +
+            "SearchTags=  one,\ttw\0o\t \r\nNotATag=ignored",
+            "A, BC,\tA B,\t3,\tP Q,\ttrue,\t{md5},\tOther,\tX Y,\ttrue,\tfalse,\ttrue,\tone, two");
+        Console.WriteLine("ok: 12 exact fields and staged MD5 for modern, legacy and sanitized headers, ignoring body fields");
+
+        const string header = "DifficultyTag=1\nAimTypeTag=Tracking\nAimSubTypeTag=Smoothness\nAimTypeProjectile=TRUE\n";
+        const string core = ",\t1,\t{author},\ttrue,\t{md5},\tTracking,\tSmoothness,\tfalse,\ttrue,\tfalse,\t";
+        string prefix = "G,\tW" + core.Replace("{author}", "A");
+        int room = 4999 - Encoding.UTF8.GetByteCount(prefix.Replace("{md5}", new string('0', 32)));
+        string full = new string('\u754c', room / 3) + new string('x', room % 3);
+        string tags = header + "GameTag=G\nWeaponHeroTag=W\nAuthorsTag=A\nSearchTags=";
+        CheckMetadata(lib, "At limit", tags + full, prefix + full);
+        CheckMetadata(lib, "Split emoji", tags + full.Substring(1) + "\U0001F3AFmore", prefix + full.Substring(1));
+        CheckMetadata(lib, "Trim game first", header + "GameTag=G" + new string('x', room + 5) +
+            "\nWeaponHeroTag=W\nAuthorsTag=A\nSearchTags=discard", prefix.Insert(1, new string('x', room)));
+        CheckMetadata(lib, "Trim weapon next", header + "GameTag=G\nWeaponHeroTag=W" + new string('x', room + 5) +
+            "\nAuthorsTag=A\nSearchTags=discard", ",\tW" + new string('x', room + 1) + core.Replace("{author}", "A"));
+        string author = new string('a', room + 3);
+        CheckMetadata(lib, "Long legacy tags", header + "GameTag=G\nWeaponHeroTag=W\nAuthorsTag=" + author + "extra\nSearchTags=discard",
+            ",\t" + core.Replace("{author}", author));
+        var oversized = new TestWorkshop();
+        var result = oversized.Run(lib, Fixture(lib, "Oversized aim", "AimTypeTag=" + new string('x', 5000)));
+        Check(result.Problem != null && oversized.Creates == 0, "required fields cannot fit");
+        Console.WriteLine("ok: 4999 UTF-8 bytes, intact emoji boundaries, optional tag trimming and no creation for oversized required fields");
     }
 
     public static void CheckAll(Library lib)
@@ -303,7 +368,9 @@ public class TestWorkshop : IWorkshop
         Check((int)WorkshopVisibility.Private == 2 && (int)WorkshopVisibility.FriendsOnly == 1 && (int)WorkshopVisibility.Public == 0, "visibility mapping");
         Console.WriteLine("ok: similar names allowed, three visibilities, credited metadata, byte-identical scenario, separate 512x512 monochrome PNG, progress and verification");
 
-        foreach (var mode in new[] { "create-error", "create-legal", "start", "title", "description", "visibility", "tag", "content", "preview", "exception",
+        CheckLeaderboard(lib);
+        foreach (var mode in new[] { "create-error", "create-legal", "start", "title", "description", "metadata", "visibility", "tag", "content", "preview", "exception",
+            "bad-metadata", "bad-empty-metadata", "no-metadata",
             "submit-legal", "timeout", "submit-error", "submit-id", "bad-id", "bad-title", "bad-visibility", "bad-tag", "empty", "no-preview", "no-url" })
         {
             var steam = new TestWorkshop { Mode = mode };
@@ -313,26 +380,50 @@ public class TestWorkshop : IWorkshop
                 steam.Creates == 1 && steam.Shutdowns == 1, mode);
             bool verify = mode.StartsWith("bad-") || mode.StartsWith("no-") || mode == "empty";
             Check(steam.Reads == (verify ? 1 : 0) && steam.Submits == (verify || mode.StartsWith("submit-") || mode == "timeout" ? 1 : 0), mode);
+            if (mode == "metadata") Check(steam.Metadata != null && result.Problem.Contains("weren't submitted"), mode);
+            if (mode.EndsWith("-metadata")) Check(result.Problem.Contains("leaderboard metadata"), mode);
             if (mode.StartsWith("create-")) Check(steam.Starts == 0, mode);
             if (mode == "timeout") Check(result.Problem.Contains("too long"), mode);
         }
         Check(File.ReadAllBytes(path).SequenceEqual(source) && File.ReadAllBytes(copy.Path).SequenceEqual(expected), "saved files unchanged");
+        Console.WriteLine("ok: SetMetadata refusal prevents submission, null, empty and mismatched metadata fail verification");
         Console.WriteLine("ok: both agreement flags, failed setters, timeout, exceptions and bad readbacks keep one item link, clean up and shut down");
     }
 }
 '@
-    # A separate process running the app's own worker code, with Steam simulated in one mode.
-    if ($WorkerHost) {
-        $steam = [TestWorkshop]::new()
-        $steam.Pause = $WorkerHost -eq 'hang'
-        if ($WorkerHost -ne 'ok' -and $WorkerHost -ne 'hang') { $steam.Mode = $WorkerHost }
-        $serve = [ScenarioTweaker.SteamWorker].GetMethod('Serve', [Reflection.BindingFlags]'Static,NonPublic', $null,
-            [type[]]@([IO.Stream], [IO.Stream], [Func[ScenarioTweaker.WorkshopUpload]]), $null)
-        exit $serve.Invoke($null, @([Console]::OpenStandardInput(), [Console]::OpenStandardOutput(), [Func[ScenarioTweaker.WorkshopUpload]]{ $steam.Uploader() }))
-    }
+    Add-TestCode $workshopFixture
+    # Compile a temporary Windows app with the same startup and pipes. Only this test build
+    # can substitute a simulated Workshop. Never point a simulated upload at the live client.
     function New-TestWorker([string]$mode, [double]$seconds = 60) {
-        [ScenarioTweaker.SteamWorker]::new("$PSHOME\powershell.exe",
-            "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSScriptRoot\test.ps1`" -WorkerHost $mode", [TimeSpan]::FromSeconds($seconds))
+        $exe = Join-Path $tmp 'Scenario Tweaker.exe'
+        if (![IO.File]::Exists($exe)) {
+            $entry = @'
+public static class TestEntry
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if (args.Length != 2 || args[0] != SteamWorker.Flag ||
+            Environment.GetEnvironmentVariable("SteamAppId") != "824270" ||
+            Environment.GetEnvironmentVariable("SteamGameId") != "824270") return 2;
+        // Keep interrupted test uploads inside this test's temporary folder.
+        Environment.SetEnvironmentVariable("TMP", AppDomain.CurrentDomain.BaseDirectory);
+        var fake = new TestWorkshop { Mode = args[1].Replace("exit-", ""), Pause = args[1] == "hang",
+            ExitOnShutdown = args[1].StartsWith("exit-") };
+        return Program.Run(new[] { args[0] }, fake.Uploader);
+    }
+}
+'@
+            $source = Join-Path $tmp 'TestEntry.cs'
+            [IO.File]::WriteAllText($source, $workshopFixture + [Environment]::NewLine + $entry)
+            $net = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+            $output = & "$net\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /platform:x64 /main:TestEntry "/out:$exe" `
+                "/lib:$net,$net\WPF" /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll `
+                /r:System.Xaml.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.dll /r:System.Web.Extensions.dll `
+                "$PSScriptRoot\Core.cs" "$PSScriptRoot\Online.cs" "$PSScriptRoot\Look.cs" "$PSScriptRoot\App.cs" $source
+            if ($LASTEXITCODE) { throw ($output -join [Environment]::NewLine) }
+        }
+        [ScenarioTweaker.SteamWorker]::new($exe, "--steam-worker $mode", [TimeSpan]::FromSeconds($seconds))
     }
     function Count-Workers {
         @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$PID" | Where-Object { $_.Name -eq 'Scenario Tweaker.exe' -or $_.Name -eq 'powershell.exe' }).Count
@@ -377,14 +468,29 @@ public class TestWorkshop : IWorkshop
         $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'private')))
         Check-Worker ($r.AlreadyUploaded -and $r.ItemId -eq [TestWorkshop]::ExistingItem -and $r.Problem -like '*already uploaded*' -and
             ($messages -join '|') -ceq 'Checking name...') 'an earlier private upload returns its existing ID and stops before Steam creates anything'
-        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'hang' 15)))
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'hang-before-id' 3)))
         Check-Worker ($r.Problem -ceq "Steam took too long to answer. Steam may have created an item. Check your Workshop before trying again." -and
-            $r.ItemId -eq 0 -and $messages -contains 'Uploading... 25%' -and $seconds -lt 20) "a stuck worker is ended at its time limit ($([int]$seconds) s) with a check-your-Workshop warning"
+            $r.ItemId -eq 0 -and $messages -contains 'Uploading...' -and $seconds -lt 8) "a stuck worker is ended at its time limit ($([int]$seconds) s) with a check-your-Workshop warning"
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'hang' 3)))
+        Check-Worker ($r.Problem -ceq 'Steam took too long to answer.' -and $r.ItemId -eq [TestWorkshop]::Item -and
+            $r.ItemLink -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::Item) -and $messages -contains 'Uploading... 25%' -and
+            $seconds -lt 8) 'a timeout during submission keeps the item ID received before the worker was killed'
 
-        # The real app file as the worker. Nothing here reaches Steam: its game folder doesn't exist.
-        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new())
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'exit-submit-legal')))
+        Check-Worker ($r.Problem -ceq 'Steam stopped before it finished.' -and $r.ItemId -eq [TestWorkshop]::Item -and
+            $r.NeedsAgreement) 'abrupt worker exit preserves the agreement flag and item link'
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'exit-private')))
+        Check-Worker ($r.Problem -ceq 'Steam stopped before it finished.' -and $r.ItemId -eq [TestWorkshop]::ExistingItem -and
+            $r.AlreadyUploaded) 'abrupt worker exit preserves the earlier private item'
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'online-fail')))
         Check-Worker (($messages -join '|') -ceq 'Checking name...' -and $r.ItemId -eq 0 -and !$r.AlreadyUploaded -and !$r.NeedsAgreement -and
-            ($r.Problem -ceq "The Steam part of KovaaK's is missing or incompatible." -or $r.Problem -like "Couldn't check KovaaK's online list*")) "Scenario Tweaker.exe --steam-worker reads the saved copy at a $accents path and reports: $($r.Problem)"
+            $r.Problem -like "Couldn't check KovaaK's online list*") 'failed name lookup stops the worker before creation'
+
+        # Exercise the shipped app at a Unicode path, stopping before even a live name lookup.
+        [IO.File]::AppendAllText($copy.Path, "Modified=1")
+        $r = Send-Upload ([ScenarioTweaker.WorkshopUpload]::new())
+        Check-Worker (!$messages.Count -and $r.ItemId -eq 0 -and !$r.AlreadyUploaded -and !$r.NeedsAgreement -and
+            $r.Problem -ceq "This copy changed. Refresh your scenarios and check it before uploading.") "Scenario Tweaker.exe --steam-worker rejects a changed copy at a $accents path"
         $problem = $null
         try { $null = [ScenarioTweaker.SteamFetcher]::Fetch($lib.GameFolder, "Smoothsphere $accents", 0) } catch { $problem = $_.Exception.InnerException }
         Check-Worker ($problem -is [ScenarioTweaker.OnlineException] -and $problem.Message -ceq "The Steam part of KovaaK's is missing or incompatible." -and

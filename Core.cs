@@ -145,10 +145,11 @@ namespace ScenarioTweaker
             return m.Success ? t.Substring(0, m.Index) : t;
         }
 
-        static string Value(string block, string key)
+        static string Value(string block, string key, bool trim = true)
         {
             Match m = Regex.Match(block, @"(?m)^(?:" + Bom + ")?" + key + @"=([^\r\n]*)");
-            return m.Success ? m.Groups[1].Value.Trim() : "";
+            string value = m.Groups[1].Value;
+            return trim ? value.Trim() : value;
         }
 
         static double Number(string s, double fallback)
@@ -162,6 +163,42 @@ namespace ScenarioTweaker
             byte[] b = Bytes.GetBytes(s);
             try { return new UTF8Encoding(false, true).GetString(b); }
             catch (DecoderFallbackException) { return Encoding.GetEncoding(1252).GetString(b); }
+        }
+
+        internal string WorkshopMetadata(byte[] bytes)
+        {
+            string head = Head(text);
+            // Trim after decoding: a UTF-8 continuation byte can look like Latin-1 whitespace.
+            Func<string, string> field = key => Readable(Value(head, key, false))
+                .Replace("\0", "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
+            Func<string, string> flag = key => Same(field(key), "true") ? "true" : "false";
+            int difficulty;
+            if (!int.TryParse(field("DifficultyTag"), NumberStyles.Integer, Inv, out difficulty) || difficulty < 1 || difficulty > 5)
+                difficulty = 3;
+            string aim = field("AimTypeTag"), sub = field("AimSubTypeTag");
+            string hash;
+            using (var md5 = MD5.Create()) hash = BitConverter.ToString(md5.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+            var fields = new[] {
+                field("GameTag"), field("WeaponHeroTag"), difficulty.ToString(Inv), field("AuthorsTag"),
+                Same(field("IsChallenge"), "false") ? "false" : "true", hash,
+                aim.Length == 0 ? "Other" : aim, sub.Length == 0 ? "Other" : sub,
+                flag("AimTypeFlicking"), flag("AimTypeProjectile"), flag("AimTypePlayerMovement"), field("SearchTags")
+            };
+
+            // Steam allows 5000 bytes including the terminator. Trim search tags, then legacy tags.
+            const int limit = 4999;
+            int excess = Encoding.UTF8.GetByteCount(string.Join(",\t", fields)) - limit;
+            foreach (int i in new[] { 11, 0, 1, 3 })
+            {
+                if (excess <= 0) break;
+                byte[] tag = Encoding.UTF8.GetBytes(fields[i]);
+                int keep = Math.Max(0, tag.Length - excess);
+                while (keep > 0 && (tag[keep] & 0xC0) == 0x80) keep--;
+                fields[i] = Encoding.UTF8.GetString(tag, 0, keep).TrimEnd();
+                excess -= tag.Length - keep;
+            }
+            if (excess > 0) throw new InvalidDataException("The aim type or subtype is too long for Steam. Nothing was created.");
+            return string.Join(",\t", fields);
         }
 
         void ReadWeapon(string head)
@@ -555,7 +592,7 @@ namespace ScenarioTweaker
             return scenario;
         }
 
-        internal void WithUpload(ScenarioInfo item, Action<string> draw, Action<Scenario, string, string> send)
+        internal void WithUpload(ScenarioInfo item, Action<string> draw, Action<Scenario, string, string, string> send)
         {
             byte[] bytes;
             Scenario saved = ReadUpload(item, out bytes);
@@ -574,7 +611,7 @@ namespace ScenarioTweaker
                     if (png.Length == 0 || !Directory.GetFileSystemEntries(content).SequenceEqual(new[] { file }) ||
                         !File.ReadAllBytes(file).SequenceEqual(bytes))
                         throw new InvalidDataException("The upload files couldn't be prepared.");
-                    send(saved, content, preview);
+                    send(saved, content, preview, saved.WorkshopMetadata(bytes));
                 }
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
