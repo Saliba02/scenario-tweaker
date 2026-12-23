@@ -1,10 +1,12 @@
-// The dotted ball behind the window, the dark title bar, and the light and movement on rows, buttons and chips.
+// Artwork, Workshop covers, target previews and interface motion.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -14,6 +16,9 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Drawing = System.Drawing;
+using Path = System.Windows.Shapes.Path;
+using Rectangle = System.Windows.Shapes.Rectangle;
 
 namespace ScenarioTweaker
 {
@@ -29,54 +34,245 @@ namespace ScenarioTweaker
             catch (EntryPointNotFoundException) { }
         }
 
-        // Flatten the same premultiplied dots onto #090909, including on a worker thread.
-        public static void SavePreview(string path)
+        static Stream DaggerStream()
         {
-            const int size = 512;
-            var pixels = new byte[size * size * 4];
-            DottedBall(size).CopyPixels(pixels, size * 4, 0);
-            for (int i = 0; i < pixels.Length; i += 4)
-            {
-                byte gray = (byte)(pixels[i] + 9 * (255 - pixels[i + 3]) / 255);
-                pixels[i] = pixels[i + 1] = pixels[i + 2] = gray;
-                pixels[i + 3] = 255;
-            }
-            var image = BitmapSource.Create(size, size, 96, 96, PixelFormats.Pbgra32, null, pixels, size * 4);
-            var png = new PngBitmapEncoder();
-            png.Frames.Add(BitmapFrame.Create(image));
-            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write)) png.Save(stream);
+            return typeof(Look).Assembly.GetManifestResourceStream("RelicDagger.png");
         }
 
-        // Draws a ball out of small dots: more dots where the light falls, fewer in the shade.
-        public static BitmapSource DottedBall(int size)
+        public static BitmapSource RelicDagger()
         {
-            var pixels = new byte[size * size * 4];
-            var random = new Random(7);
-            double r = size * 0.46, c = size / 2.0;
-            for (int y = 0; y < size; y += 3)
-                for (int x = 0; x < size; x += 3)
+            using (var stream = DaggerStream())
+            {
+                var image = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+                image.Freeze();
+                return image;
+            }
+        }
+
+        // Read only the suffix produced by Scenario.SuggestName. Leave custom titles intact.
+        internal static string CoverTitle(string name, out string changes)
+        {
+            var labels = new List<string>();
+            while (true)
+            {
+                Match token = Regex.Match(name, @" +([0-9]+(?:\.[0-9]+)?)% (Bigger|Smaller|Faster|Slower|HP|Regen)$");
+                double n;
+                if (!token.Success || token.Index == 0 ||
+                    !double.TryParse(token.Groups[1].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out n)) break;
+                string unit = token.Groups[2].Value;
+                switch (unit)
                 {
-                    double nx = (x - c) / r, ny = (y - c) / r, d = nx * nx + ny * ny;
-                    double light;
-                    if (d < 1)
-                    {
-                        double nz = Math.Sqrt(1 - d);
-                        light = 0.04 + 0.75 * Math.Pow(Math.Max(0, -0.62 * nx + 0.5 * ny + 0.6 * nz), 1.8);
-                    }
-                    else light = 0.05 * Math.Max(0, 1.16 - d);      // a little dust around the edge
-                    if (random.NextDouble() > light) continue;
-                    byte a = (byte)(45 + random.Next(95));
-                    for (int k = 0; k < 4; k++)
-                    {
-                        int px = x + (k & 1), py = y + (k >> 1);
-                        if (px >= size || py >= size) continue;
-                        int i = (py * size + px) * 4;
-                        pixels[i] = pixels[i + 1] = pixels[i + 2] = pixels[i + 3] = a;
-                    }
+                    case "Bigger": case "Smaller":
+                        n = 100 + (unit == "Bigger" ? n : -n); unit = "SIZE"; break;
+                    case "Faster": case "Slower":
+                        n = 100 + (unit == "Faster" ? n : -n); unit = "SPEED"; break;
+                    case "Regen": unit = "REGEN"; break;
                 }
-            var b = BitmapSource.Create(size, size, 96, 96, PixelFormats.Pbgra32, null, pixels, size * 4);
-            b.Freeze();
-            return b;
+                labels.Insert(0, Math.Max(0, n).ToString("0.#", CultureInfo.InvariantCulture) + "% " + unit);
+                name = name.Substring(0, token.Index);
+            }
+            changes = string.Join("  ·  ", labels);
+            return name;
+        }
+
+        // GDI+ needs neither a WPF window nor an STA thread. Grayscale antialiasing keeps the PNG neutral.
+        public static void SavePreview(string path, string name)
+        {
+            using (var image = new Drawing.Bitmap(512, 512))
+            using (var g = Drawing.Graphics.FromImage(image))
+            using (var stream = DaggerStream())
+            using (var dagger = Drawing.Image.FromStream(stream))
+            using (var frame = new Drawing.Pen(Drawing.Color.FromArgb(52, 52, 58), 2))
+            using (var muted = new Drawing.SolidBrush(Drawing.Color.FromArgb(180, 180, 186)))
+            {
+                g.Clear(Drawing.Color.FromArgb(9, 9, 11));
+                g.DrawRectangle(frame, 16, 16, 480, 480);
+                g.DrawLine(frame, 16, 380, 496, 380);
+                g.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.DrawImage(dagger, 82, 24, 348, 348);
+
+                string changes;
+                string title = CoverTitle(name, out changes);
+                g.TextRenderingHint = Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                DrawLine(g, title, "Segoe UI Semibold", 38, 430, Drawing.Brushes.White);
+                if (changes.Length > 0) DrawLine(g, changes, "Consolas", 27, 471, muted);
+                using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
+                    image.Save(file, Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        static void DrawLine(Drawing.Graphics g, string text, string face, int size, int baseline, Drawing.Brush ink)
+        {
+            using (var format = Drawing.StringFormat.GenericTypographic)
+            {
+                format.FormatFlags |= Drawing.StringFormatFlags.NoWrap;
+                for (; size >= 20; size--)
+                using (var font = new Drawing.Font(face, size, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel))
+                using (var family = font.FontFamily)
+                {
+                    float width = g.MeasureString(text, font, int.MaxValue, format).Width;
+                    if (width > 440 && size > 20) continue;
+                    float ascent = (float)size * family.GetCellAscent(font.Style) / family.GetEmHeight(font.Style);
+                    // Even a 100-character custom title must stay inside the frame.
+                    g.TranslateTransform(36, baseline - ascent);
+                    if (width > 440) g.ScaleTransform(440 / width, 1);
+                    g.DrawString(text, font, ink, 0, 0, format);
+                    g.ResetTransform();
+                    return;
+                }
+            }
+        }
+    }
+
+    // The stage keeps its visuals for the life of the window. Only their transforms and
+    // the illuminated portion of the ruler change between frames.
+    sealed class TargetStage
+    {
+        readonly Canvas area;
+        readonly bool copy;
+        readonly Rectangle[] layers = new Rectangle[5];
+        readonly TranslateTransform[] moves = new TranslateTransform[5];
+        readonly Path ruler, lit;
+        readonly RectangleGeometry clip = new RectangleGeometry();
+        readonly Brush solidInk;
+        static readonly double[] Opacity = { 1, .34, .20, .11, .06 };
+        static readonly double[,] Steps = { { .5, .60, .20 }, { .5, .40, .135 }, { .5, .26, .09 }, { .5, .165, .06 } };
+        static readonly double[,] Bayer = MakeBayer();
+        double width, height, dpi, center, room;
+        bool solid, moving;
+
+        public TargetStage(Canvas area, Rectangle ball, bool copy)
+        {
+            this.area = area;
+            this.copy = copy;
+            solidInk = ball.Fill;
+            for (int i = 0; i < layers.Length; i++)
+            {
+                layers[i] = i == 0 ? ball : new Rectangle();
+                if (i != 0) area.Children.Insert(0, layers[i]);
+                layers[i].RenderTransform = moves[i] = new TranslateTransform();
+                RenderOptions.SetBitmapScalingMode(layers[i], BitmapScalingMode.NearestNeighbor);
+            }
+            ruler = new Path { Fill = new SolidColorBrush(Color.FromRgb(44, 44, 50)) };
+            lit = new Path { Fill = copy ? Brushes.White : new SolidColorBrush(Color.FromRgb(146, 146, 153)), Clip = clip };
+            area.Children.Add(ruler);
+            area.Children.Add(lit);
+            area.SizeChanged += (s, e) => DrawRuler();
+        }
+
+        void DrawRuler()
+        {
+            var ticks = new StreamGeometry();
+            using (var g = ticks.Open())
+            {
+                for (int x = 6; x < area.ActualWidth; x += 6)
+                {
+                    int y = x % 30 == 0 ? 0 : 4;
+                    g.BeginFigure(new Point(x, y), true, true);
+                    g.LineTo(new Point(x + 1, y), false, false);
+                    g.LineTo(new Point(x + 1, 8), false, false);
+                    g.LineTo(new Point(x, 8), false, false);
+                }
+            }
+            ticks.Freeze();
+            ruler.Data = lit.Data = ticks;
+            Canvas.SetTop(ruler, area.ActualHeight - 8);
+            Canvas.SetTop(lit, area.ActualHeight - 8);
+        }
+
+        public void Configure(double diameter, double aspect, double travel, bool movesEnabled, bool useSolid, double scale)
+        {
+            center = area.ActualWidth / 2;
+            room = travel;
+            moving = movesEnabled;
+            double w = Math.Max(3, Math.Min(diameter, Math.Min(area.ActualWidth - 16, (area.ActualHeight - 32) / aspect)));
+            double h = Math.Max(w, Math.Min(w * aspect, area.ActualHeight - 32));
+            bool redraw = w != width || h != height || scale != dpi || solid != useSolid;
+            width = w; height = h; dpi = scale; solid = useSolid;
+            for (int i = 0; i < layers.Length; i++)
+            {
+                var layer = layers[i];
+                layer.Visibility = i == 0 || moving ? Visibility.Visible : Visibility.Collapsed;
+                moves[i].Y = (area.ActualHeight - 8 - height) / 2;
+                if (!redraw) continue;
+                layer.Width = width;
+                layer.Height = height;
+                layer.RadiusX = layer.RadiusY = solid ? width / 2 : 0;
+                layer.Opacity = solid ? Opacity[i] : 1;
+                layer.Fill = solid ? solidInk : Dither(i);
+            }
+        }
+
+        public void Place(double phase, double speed)
+        {
+            for (int i = 0; i < moves.Length; i++)
+            {
+                double x = center - width / 2 + (moving ? Math.Sin(phase - i * .15 * speed) * room : 0);
+                moves[i].X = x;
+                if (i == 0) clip.Rect = new Rect(x, 0, width, 8);
+                if (!moving) break;
+            }
+        }
+
+        static double[,] MakeBayer()
+        {
+            var matrix = new double[8, 8];
+            for (int n = 1; n < 8; n *= 2)
+                for (int y = 2 * n - 1; y >= 0; y--)
+                    for (int x = 2 * n - 1; x >= 0; x--)
+                        matrix[y, x] = 4 * matrix[y % n, x % n] + (y < n ? (x < n ? 0 : 2) : (x < n ? 3 : 1));
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 8; x++) matrix[y, x] = (matrix[y, x] + .5) / 64;
+            return matrix;
+        }
+
+        static bool ShadeBall(double nx, double ny, double d, double r, double threshold)
+        {
+            double nz = Math.Sqrt(1 - d);
+            double light = -.5 * nx - .52 * ny + .69 * nz;
+            double back = Math.Pow(1 - nz, 3) * Math.Max(0, Math.Min(1, nx * .8 + ny * .6)) * .42;
+            double tone = .06 + 1.12 * Math.Pow(Math.Max(0, light), 1.35) + back;
+            return tone > threshold || d > Math.Pow(1 - 1.15 / r, 2);
+        }
+
+        static int StepDisc(int step, int ink, double threshold)
+        {
+            double brightness = Steps[step, threshold < Steps[step, 0] ? 1 : 2];
+            return (int)Math.Round(ink * brightness, MidpointRounding.AwayFromZero);
+        }
+
+        Brush Dither(int step)
+        {
+            int dot = Math.Max(1, (int)Math.Round(2 * dpi));
+            int cols = Math.Max(3, (int)Math.Round(width * dpi / dot, MidpointRounding.AwayFromZero));
+            int rows = Math.Max(cols, (int)Math.Round(height * dpi / dot, MidpointRounding.AwayFromZero));
+            int stride = cols * dot;
+            var pixels = new int[stride * rows * dot];
+            double r = cols / 2.0;
+            int ink = copy ? 255 : 146;
+            for (int y = 0; y < rows; y++)
+            {
+                // For a capsule, light the barrel at the nearest point of its vertical axis.
+                double ny = (y + .5 - Math.Max(r, Math.Min(rows - r, y + .5))) / r;
+                for (int x = 0; x < cols; x++)
+                {
+                    double nx = (x + .5 - r) / r, d = nx * nx + ny * ny;
+                    if (d >= 1) continue;
+                    double threshold = Bayer[y & 7, x & 7];
+                    int gray = step == 0 ? (ShadeBall(nx, ny, d, r, threshold) ? ink : 0) :
+                        StepDisc(step - 1, ink, threshold);
+                    int pixel = unchecked((int)0xFF000000) | (gray == 0 ? 0x09090B : gray * 0x010101);
+                    for (int dy = 0; dy < dot; dy++)
+                        for (int dx = 0; dx < dot; dx++)
+                            pixels[(y * dot + dy) * stride + x * dot + dx] = pixel;
+                }
+            }
+            var image = BitmapSource.Create(stride, rows * dot, 96 * dpi, 96 * dpi, PixelFormats.Bgra32, null, pixels, stride * 4);
+            image.Freeze();
+            var brush = new ImageBrush(image) { Stretch = Stretch.Fill };
+            brush.Freeze();
+            return brush;
         }
     }
 

@@ -143,29 +143,75 @@ public class TestWorkshop : IWorkshop
         return Mode != "preview";
     }
 
+    static bool ValidCover(string path, bool? hasChanges)
+    {
+        using (var stream = File.OpenRead(path))
+        {
+            var image = new PngBitmapDecoder(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames.Single();
+            if (image.PixelWidth != 512 || image.PixelHeight != 512) return false;
+            var pixels = new byte[512 * 512 * 4];
+            new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0).CopyPixels(pixels, 512 * 4, 0);
+            int art = 0, title = 0, changes = 0;
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                int x = (i / 4) % 512, y = i / (512 * 4);
+                int blue = pixels[i], green = pixels[i+1], red = pixels[i+2];
+                if (red != green || blue < red || blue - red > 6 || pixels[i+3] != 255) return false;
+                if (i == 0 && (red != 9 || blue != 11)) return false;
+                if ((x >= 16 && x < 496 && (y == 16 || y == 380 || y == 496)) ||
+                    (y >= 16 && y < 496 && (x == 16 || x == 496)))
+                    if (red != 52 || blue != 58) return false;
+                if (red <= 80 || x < 24 || x >= 488) continue;
+                if (y >= 24 && y < 372) art++;
+                if (y >= 386 && y < 441) title++;
+                if (y >= 441 && y < 490) changes++;
+            }
+            return art > 1000 && title > 30 && (!hasChanges.HasValue || (hasChanges.Value ? changes > 50 : changes == 0));
+        }
+    }
+
+    static void CheckCovers(Library lib)
+    {
+        var cases = new[] {
+            new[] { "PRVL Boingsphere Hard 15% Bigger", "PRVL Boingsphere Hard", "115% SIZE" },
+            new[] { "Smoothsphere 10% Slower 200% HP", "Smoothsphere", "90% SPEED  \u00b7  200% HP" },
+            new[] { "Custom warmup", "Custom warmup", "" },
+            new[] { "Mix 15% Smaller 7.5% Faster 50% Regen", "Mix", "85% SIZE  \u00b7  107.5% SPEED  \u00b7  50% REGEN" },
+            new[] { "10% Faster warmup", "10% Faster warmup", "" }
+        };
+        var look = typeof(Library).Assembly.GetType("ScenarioTweaker.Look");
+        var split = look.GetMethod("CoverTitle", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        foreach (var sample in cases)
+        {
+            object[] args = { sample[0], null };
+            Check((string)split.Invoke(null, args) == sample[1] && (string)args[1] == sample[2], "cover text " + sample[0]);
+            var copy = Fixture(lib, sample[0], "AuthorsTag=Player");
+            var steam = new TestWorkshop { ExpectChanges = sample[2].Length > 0 };
+            var result = Task.Run(() => {
+                var thread = System.Threading.Thread.CurrentThread;
+                Check(thread.IsBackground && thread.GetApartmentState() == System.Threading.ApartmentState.MTA, "MTA worker");
+                return steam.Run(lib, copy);
+            }).GetAwaiter().GetResult();
+            Check(result.Problem == null && steam.ValidPackage && steam.Cover != null, "MTA cover " + sample[0] + " " + result.Problem);
+            if (sample == cases[0]) File.WriteAllBytes(Path.Combine(Path.GetTempPath(), "24-workshop-cover.png"), steam.Cover);
+        }
+        Console.WriteLine("ok: five MTA covers with exact titles, change labels, opaque 512x512 zinc pixels, frame, divider, dagger and text");
+    }
+
+    public bool? ExpectChanges;
+    public byte[] Cover;
+
     public ulong SubmitItemUpdate()
     {
         Submits++;
         var root = Path.GetDirectoryName(Content);
         var path = Directory.GetFileSystemEntries(Content).Single();
         Staged = File.ReadAllBytes(path);
-        using (var stream = File.OpenRead(Preview))
-        {
-            var png = new PngBitmapDecoder(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-            var image = png.Frames.Single();
-            var pixels = new byte[512 * 512 * 4];
-            new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0).CopyPixels(pixels, 512 * 4, 0);
-            bool monochrome = true, dots = false;
-            for (int i = 0; i < pixels.Length; i += 4)
-            {
-                if (pixels[i] != pixels[i+1] || pixels[i] != pixels[i+2] || pixels[i+3] != 255) monochrome = false;
-                if (pixels[i] > 80) dots = true;
-            }
-            ValidPackage = root.StartsWith(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase) &&
-                Directory.GetFileSystemEntries(root).Length == 2 && Path.GetFileName(Content) == "content" &&
-                Path.GetFileName(path) == Title + ".sce" && Preview == Path.Combine(root, "preview.png") &&
-                image.PixelWidth == 512 && image.PixelHeight == 512 && monochrome && dots && pixels[0] == 9;
-        }
+        ValidPackage = root.StartsWith(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase) &&
+            Directory.GetFileSystemEntries(root).Length == 2 && Path.GetFileName(Content) == "content" &&
+            Path.GetFileName(path) == Title + ".sce" && Preview == Path.Combine(root, "preview.png") &&
+            ValidCover(Preview, ExpectChanges);
+        if (ExpectChanges.HasValue) Cover = File.ReadAllBytes(Preview);
         return 12;
     }
 
@@ -386,6 +432,7 @@ public class TestWorkshop : IWorkshop
             if (mode == "timeout") Check(result.Problem.Contains("too long"), mode);
         }
         Check(File.ReadAllBytes(path).SequenceEqual(source) && File.ReadAllBytes(copy.Path).SequenceEqual(expected), "saved files unchanged");
+        CheckCovers(lib);
         Console.WriteLine("ok: SetMetadata refusal prevents submission, null, empty and mismatched metadata fail verification");
         Console.WriteLine("ok: both agreement flags, failed setters, timeout, exceptions and bad readbacks keep one item link, clean up and shut down");
     }
@@ -418,6 +465,7 @@ public static class TestEntry
             [IO.File]::WriteAllText($source, $workshopFixture + [Environment]::NewLine + $entry)
             $net = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
             $output = & "$net\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /platform:x64 /main:TestEntry "/out:$exe" `
+                "/resource:$PSScriptRoot\RelicDagger.png,RelicDagger.png" /r:System.Drawing.dll `
                 "/lib:$net,$net\WPF" /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll `
                 /r:System.Xaml.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.dll /r:System.Web.Extensions.dll `
                 "$PSScriptRoot\Core.cs" "$PSScriptRoot\Online.cs" "$PSScriptRoot\Look.cs" "$PSScriptRoot\App.cs" $source

@@ -592,7 +592,7 @@ namespace ScenarioTweaker
             return scenario;
         }
 
-        internal void WithUpload(ScenarioInfo item, Action<string> draw, Action<Scenario, string, string, string> send)
+        internal void WithUpload(ScenarioInfo item, Action<string, string> draw, Action<Scenario, string, string, string> send)
         {
             byte[] bytes;
             Scenario saved = ReadUpload(item, out bytes);
@@ -604,7 +604,7 @@ namespace ScenarioTweaker
             {
                 Directory.CreateDirectory(content);
                 File.WriteAllBytes(file, bytes);
-                draw(preview);
+                draw(preview, saved.Name);
                 using (File.OpenRead(file))
                 using (var png = File.OpenRead(preview))
                 {

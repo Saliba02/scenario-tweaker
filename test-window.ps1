@@ -13,9 +13,9 @@ function Wait-Ui($ms) {
     [Windows.Threading.Dispatcher]::PushFrame($f)
 }
 function Save-Shot($name) {
-    $c = $w.Content; $b = New-Object Windows.Media.Imaging.RenderTargetBitmap ([int]$w.ActualWidth), ([int]$w.ActualHeight), 96, 96, ([Windows.Media.PixelFormats]::Pbgra32)
+    $c = $w.Content; $b = New-Object Windows.Media.Imaging.RenderTargetBitmap ([int]$c.ActualWidth), ([int]$c.ActualHeight), 96, 96, ([Windows.Media.PixelFormats]::Pbgra32)
     $v = New-Object Windows.Media.DrawingVisual; $d = $v.RenderOpen()
-    $d.DrawRectangle($w.Background, $null, (New-Object Windows.Rect 0, 0, $w.ActualWidth, $w.ActualHeight)); $d.Close()
+    $d.DrawRectangle($w.Background, $null, (New-Object Windows.Rect 0, 0, $c.ActualWidth, $c.ActualHeight)); $d.Close()
     $b.Render($v); $b.Render($c)
     $p = New-Object Windows.Media.Imaging.PngBitmapEncoder; $p.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($b))
     $s = [IO.File]::Create("$Shots\$name.png"); $p.Save($s); $s.Close()
@@ -31,7 +31,7 @@ $bin = Join-Path $tmp 'mock-bin'
 try {
 $null = New-Item -ItemType Directory -Force $lib.ScenarioFolder, $lib.WorkshopFolder, $bin
 # Real scenario sections in an isolated library, independent of anyone's subscriptions.
-function Add-PracticeScenario($title, $folder = $lib.WorkshopFolder, $speed = '1500.0', $time = '60.0', $invincible = 'false', $targets = 1) {
+function Add-PracticeScenario($title, $folder = $lib.WorkshopFolder, $speed = '1500.0', $time = '60.0', $invincible = 'false', $targets = 1, $shape = 'Spheroid', $height = '46.0') {
     $scenario = @"
 Name=$title
 AuthorsTag=Player
@@ -56,8 +56,8 @@ Category=FullyAuto
 CharacterProfile=Target $i
 [Character Profile]
 Name=Target $i
-MainBBType=Spheroid
-MainBBHeight=46.0
+MainBBType=$shape
+MainBBHeight=$height
 MainBBRadius=23.0
 MaxSpeed=$speed
 MaxHealth=50.0
@@ -68,6 +68,7 @@ HealthRegenPerSec=0.0
 }
 Add-PracticeScenario 'Smoothsphere'
 Add-PracticeScenario 'WhisphereRawControl 80' -targets 4
+Add-PracticeScenario 'Tall capsule' -shape 'Capsule' -height '92.0'
 Add-PracticeScenario '1wall6targets TE' -speed '0.0'
 Add-PracticeScenario 'tamTargetSwitch Smooth Easy' -time '45.599998'
 Add-PracticeScenario 'Whisphere' -invincible 'true'
@@ -123,8 +124,9 @@ $view = [ScenarioTweaker.MainView]::new($lib, [Func[string,bool]]{
 $w = $view.Window; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.Top = 0; $w.ShowActivated = $false; $w.ShowInTaskbar = $false
 $w.Show(); Wait-Ui 2500
 Save-Shot '1-start'
+Save-Shot '21-hybrid-empty'
 $list = $w.FindName('Scenarios'); $create = $w.FindName('Create'); $name = $w.FindName('CopyName'); $status = $w.FindName('Status')
-$upload = $w.FindName('Upload'); $shortcut = $w.FindName('UploadThis'); $panel = $w.FindName('UploadDialog')
+$upload = $w.FindName('Upload'); $panel = $w.FindName('UploadDialog')
 $submit = $w.FindName('ConfirmUpload'); $back = $w.FindName('CancelUpload'); $openSteam = $w.FindName('OpenSteam')
 $recycleLocal = $w.FindName('RecycleLocal')
 $agreement = $w.FindName('OpenAgreement'); $message = $w.FindName('UploadStatus')
@@ -159,10 +161,23 @@ function Realized { if ($list.Items.Count) { @(0..($list.Items.Count - 1) | ForE
 $lock = [Windows.Media.Color]::FromRgb(0xD4, 0xD4, 0xD8)
 $pick = @($list.Items | Where-Object Name -eq 'Practice 004')[0]
 $editor = $w.FindName('Editor')
+$dagger = $w.FindName('RelicDagger')
+Assert-That ($w.FindName('Empty').IsVisible -and $dagger.IsVisible -and $dagger.Source.IsFrozen -and $dagger.Source.PixelWidth -eq 512 -and
+    $dagger.Source.PixelHeight -eq 512 -and !$editor.IsVisible -and !$name.IsVisible -and $w.FindName('EmptyTitle').IsVisible -and
+    $w.FindName('EmptyText').IsVisible -and $upload.IsVisible -and !$upload.IsEnabled -and $create.IsVisible -and !$create.IsEnabled -and
+    !$w.FindName('PickFolder').IsVisible) 'empty state centers the embedded dagger with disabled dock actions'
 $list.SelectedItem = $pick
 $settling = $editor.HasAnimatedProperties -and $editor.RenderTransform.HasAnimatedProperties -and $w.FindName('Title').Text -eq 'Practice 004' -and $editor.IsVisible
 Wait-Ui 400
 Assert-That ($settling -and $editor.Opacity -eq 1 -and $editor.RenderTransform.Y -eq 0 -and !$editor.HasAnimatedProperties -and !$editor.RenderTransform.HasAnimatedProperties) 'opening a scenario shows its data at once while the editor fades up and settles, then rests exactly in place'
+Assert-That (!$w.FindName('Empty').IsVisible -and !$dagger.IsVisible -and !$w.FindName('Art') -and !$w.FindName('EmptyText').IsVisible -and
+    $name.IsVisible -and $status.IsVisible -and $editor.IsVisible) 'opening a scenario removes all artwork from the editor'
+foreach ($key in 'HealthChips','RegenChips') {
+    $chips = $w.FindName($key)
+    $labels = if ($key -eq 'HealthChips') { '20|50|80|90|110|130|150|200|300' } else { '10|20|30|40|50|60|70|80|90|100' }
+    Assert-That ($chips -is [Windows.Controls.Primitives.UniformGrid] -and $chips.Columns -eq 5 -and
+        ($chips.Children.Content -join '|') -ceq $labels) "$key shows the numeric presets in five columns"
+}
 $row = Row-Of $pick; $root = Part $row 'root'
 $order = @('halo', 'b', 'wash', 'band', 'rim') | ForEach-Object { $root.Children.IndexOf((Part $row $_)) }
 Assert-That (($order -join ',') -eq '0,1,2,3,4' -and !(Part $row 'wash').IsHitTestVisible -and !(Part $row 'band').IsHitTestVisible -and
@@ -185,8 +200,8 @@ Assert-That ((Ticking) -eq 0 -and !$l.Light.HasAnimatedProperties -and !$l.Drift
     $l.Light.Opacity -eq $tone -and (Look-Of $row).Wash -eq 1) 'behind other windows the shimmer pauses where it is'
 In-Front $true; Wait-Ui 300
 Assert-That ((Ticking) -eq 1 -and $l.Light.HasAnimatedProperties -and $l.Drift.HasAnimatedProperties -and $l.Drift.X -ne $x) 'back in front it resumes'
-$hp = @($w.FindName('HealthChips').Children | Where-Object Content -eq '200%')[0]
-$rg = @($w.FindName('RegenChips').Children | Where-Object Content -eq '50%')[0]
+$hp = @($w.FindName('HealthChips').Children | Where-Object Content -eq '200')[0]
+$rg = @($w.FindName('RegenChips').Children | Where-Object Content -eq '50')[0]
 $hp.IsChecked = $true; Press $hp; $rg.IsChecked = $true; Press $rg; Wait-Ui 500
 $chip = Look-Of $hp
 Assert-That ((Ticking) -eq 3 -and $chip.Wash -eq 0.8 -and $chip.Halo -eq 1 -and $chip.Rim -eq [Windows.Media.Colors]::White -and $chip.Light.GradientStops[1].Color -eq [Windows.Media.Color]::FromArgb(0x11, 9, 9, 11) -and
@@ -217,19 +232,76 @@ Assert-That ($l.Wash -eq 1 -and $l.Band -eq 0 -and $l.Light.Opacity -eq 0.3 -and
     !$l.Light.HasAnimatedProperties -and (Ticking) -eq 0) 'with Windows animations off a selected row shows a still light, rim and nudge at once'
 $list.UnselectAll()
 Assert-That ((Is-Quiet $row) -and (Ticking) -eq 0) 'with Windows animations off deselecting is instant too'
-$animations.SetValue($null, $windowsAnimations)
+$animations.SetValue($null, [Func[bool]]{ $true })
 In-Front $false
 $tweaks.IsChecked = $true
 Assert-That ($list.Items.Count -eq 0 -and $count.Text -eq '0 tweaks') 'My tweaks starts empty with only originals and Workshop downloads on disk'
 $local.IsChecked = $true
 $list.SelectedItem = @($list.Items | Where-Object Name -eq 'Local original')[0]
-Assert-That ($list.SelectedItem.IsMine -and !$upload.IsVisible -and !$shortcut.IsVisible) 'a local original has no upload action'
+Assert-That ($list.SelectedItem.IsMine -and $upload.IsVisible -and !$upload.IsEnabled) 'a local original has no upload action'
 $w.FindName('Search').Text = 'smoothsphere'; Wait-Ui 200
 $list.SelectedItem = @($list.Items | Where-Object Name -eq 'Smoothsphere')[0]; Wait-Ui 300
-Assert-That (!$list.SelectedItem.IsMine -and !$upload.IsVisible) 'a Workshop download has no upload action'
+Assert-That (!$list.SelectedItem.IsMine -and $upload.IsVisible -and !$upload.IsEnabled) 'a Workshop download has no upload action'
 Assert-That (-not $create.IsEnabled) 'nothing to create at 100%'
 $w.FindName('SizeSlider').Value = 151; $w.FindName('SpeedBox').Text = '80'; Wait-Ui 400
 Assert-That ($name.Text -eq 'Smoothsphere 50% Bigger 20% Slower') "suggested name: $($name.Text)"
+function Tick-Bars($node) {
+    if ($node -is [Windows.Controls.Primitives.TickBar]) { $node }
+    for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($node); $i++) {
+        Tick-Bars ([Windows.Media.VisualTreeHelper]::GetChild($node, $i))
+    }
+}
+foreach ($key in 'SizeSlider', 'SpeedSlider') {
+    $slider = $w.FindName($key)
+    $thumb = (Part $slider 'PART_Track').Thumb
+    Assert-That ($slider.IsVisible -and $slider.TickPlacement -eq 'None' -and @(Tick-Bars $slider).Count -eq 0 -and
+        $thumb.ActualWidth -eq 16) "$key has a dual-bar thumb and no tick bars"
+}
+Assert-That ($name.ToolTip -ceq 'Name of your copy' -and $status.TextTrimming -eq 'CharacterEllipsis' -and
+    $status.ToolTip -ceq $status.Text -and !$w.FindName('TargetsPanel').IsVisible) 'single target keeps the compact footer and full status tooltip'
+$dither = $w.FindName('Dithered'); $solid = $w.FindName('Solid')
+function Layers($side) { $w.FindName($side).Children | Where-Object { $_ -is [Windows.Shapes.Rectangle] } }
+function Lit-Ticks($side) { $w.FindName($side).Children | Where-Object { $_.Clip -is [Windows.Media.RectangleGeometry] } }
+function Tracks-Ball($side) {
+    $ball = $w.FindName("Ball$side")
+    $lit = Lit-Ticks $side
+    $lit.IsVisible -and $lit.Data.IsFrozen -and $lit.Clip.Rect.X -eq $ball.RenderTransform.X -and $lit.Clip.Rect.Width -eq $ball.Width
+}
+Assert-That ($dither.IsChecked -and !$solid.IsChecked) 'Dithered is the default target style'
+$initial = @{}
+foreach ($side in 'Before','After') {
+    $layers = @(Layers $side)
+    $initial[$side] = $layers[-1].RenderTransform.X
+    Assert-That ($layers.Count -eq 5 -and $layers[-1] -eq $w.FindName("Ball$side") -and
+        !($layers | Where-Object { !$_.IsVisible -or $_.RenderTransform -isnot [Windows.Media.TranslateTransform] -or
+            $_.Fill -isnot [Windows.Media.ImageBrush] -or !$_.Fill.ImageSource.IsFrozen -or
+            [Windows.Media.RenderOptions]::GetBitmapScalingMode($_) -ne 'NearestNeighbor' }) -and (Tracks-Ball $side)) "$side has four dithered trails, a frozen target above them and a lit width ruler"
+}
+$beforeInk = $w.FindName('BallBefore').Fill
+$afterInk = $w.FindName('BallAfter').Fill
+In-Front $true; Wait-Ui 260
+# Capture both styles on the same frame near mid-travel, where all four steps are distinct.
+Wait-For { [Math]::Abs($w.FindName('BallBefore').RenderTransform.X + 28 - $w.FindName('Before').ActualWidth / 2) -lt 35 } 3
+In-Front $false
+foreach ($side in 'Before','After') {
+    $xNow = $w.FindName("Ball$side").RenderTransform.X
+    Assert-That ($xNow -ne $initial[$side] -and $xNow -ne [Math]::Round($xNow) -and (Tracks-Ball $side) -and
+        @((Layers $side) | ForEach-Object { $_.RenderTransform.X } | Sort-Object -Unique).Count -eq 5) "$side ruler and stepped trail follow fractional target motion"
+}
+Assert-That ($beforeInk -eq $w.FindName('BallBefore').Fill -and $afterInk -eq $w.FindName('BallAfter').Fill) 'motion reuses both bitmap brushes'
+Save-Shot '22-hybrid-editor-dithered'
+$solid.IsChecked = $true; Wait-Ui 100
+foreach ($side in 'Before','After') {
+    $layers = @(Layers $side)
+    $expectedInk = if ($side -eq 'Before') { '#FF8E8E96' } else { '#FFFFFFFF' }
+    Assert-That ($solid.IsChecked -and !$dither.IsChecked -and $layers.Count -eq 5 -and
+        !($layers | Where-Object { !$_.IsVisible -or $_.Fill.Color.ToString() -ne $expectedInk -or $_.RadiusX -ne $_.Width / 2 }) -and
+        $layers[0].Opacity -eq 0.06 -and $layers[1].Opacity -eq 0.11 -and $layers[2].Opacity -eq 0.20 -and
+        $layers[3].Opacity -eq 0.34 -and $layers[4].Opacity -eq 1 -and (Tracks-Ball $side)) "$side switches to solid with four fading steps"
+}
+Save-Shot '23-hybrid-editor-solid'
+$dither.IsChecked = $true; Wait-Ui 100
+Assert-That ($w.FindName('BallAfter').Fill.ImageSource.IsFrozen -and $w.FindName('BallBefore').Fill.ImageSource.IsFrozen) 'switching back restores dithered targets'
 Save-Shot '2-edit'
 Press $create; Wait-Ui 300
 Save-Shot '3-done'
@@ -238,8 +310,8 @@ Assert-That (Test-Path -LiteralPath $made) 'copy was saved'
 $t = [IO.File]::ReadAllText($made)
 Assert-That ($t -match 'MainBBRadius=34\.5' -and $t -match '(?m)^MaxSpeed=1200\.0' -and $t -match '(?m)^Timelimit=60\.0' -and $t -match '(?m)^Timescale=1\.0') 'size up, speed down, timer the same'
 Write-Output "status: $($status.Text)"
-Assert-That ($shortcut.IsVisible -and $shortcut.IsEnabled -and !$upload.IsVisible -and $list.SelectedItem.Name -eq 'Smoothsphere') 'one new copy has a shortcut beside the success message'
-Press $shortcut; Wait-Ui 150
+Assert-That ($upload.IsVisible -and $upload.IsEnabled -and $upload.ToolTip -ceq $name.Text -and $list.SelectedItem.Name -eq 'Smoothsphere') 'one new copy has a shortcut beside the success message'
+Press $upload; Wait-Ui 150
 Assert-That ($panel.IsVisible -and !$w.FindName('Main').IsEnabled -and $w.FindName('UploadName').Text -ceq 'Smoothsphere 50% Bigger 20% Slower' -and
     $w.FindName('UploadDescription') -is [Windows.Controls.TextBlock] -and $w.FindName('UploadDescription').Text -ceq 'Track the target and keep your aim steady. (Edited copy of "Smoothsphere" by Player, made with Scenario Tweaker)' -and
     $w.FindName('UploadPrivate').IsChecked -and $submit.Content -eq 'Upload privately' -and $back.IsDefault -and !$submit.IsDefault) 'shortcut previews the saved scenario and credit, defaults to private and Cancel'
@@ -251,13 +323,13 @@ $w.FindName('UploadPublic').IsChecked = $true
 Assert-That ($submit.Content -eq 'Upload publicly') 'public label'
 Press-Escape
 Assert-That (!$panel.IsVisible -and $steam.Inits -eq 0 -and $steam.Creates -eq 0) 'Escape cancels without contacting Steam'
-Press $shortcut
+Press $upload
 Assert-That ($w.FindName('UploadPrivate').IsChecked -and $submit.Content -eq 'Upload privately') 'reopening restores Private'
 $steam.Pause = $true
 Press $submit; Press $submit
 Wait-For { $message.Text -like '*25%' } 5
 Press-Escape; Press $back
-Assert-That ($panel.IsVisible -and !$shortcut.IsEnabled -and !$back.IsEnabled -and !$submit.IsVisible -and !$recycleLocal.IsVisible -and $message.Text -like '*25%' -and $steam.Creates -eq 1) 'progress is visible, Escape and repeated clicks cannot interrupt or duplicate the upload'
+Assert-That ($panel.IsVisible -and !$upload.IsEnabled -and !$back.IsEnabled -and !$submit.IsVisible -and !$recycleLocal.IsVisible -and $message.Text -like '*25%' -and $steam.Creates -eq 1) 'progress is visible, Escape and repeated clicks cannot interrupt or duplicate the upload'
 $steam.Pause = $false
 Wait-For { $back.IsEnabled } 5
 Assert-That ($openSteam.IsVisible -and !$agreement.IsVisible -and !$submit.IsVisible -and $message.Text -like '*online scores*Workshop version*local copy*' -and
@@ -280,14 +352,15 @@ Assert-That ($fits -and $right -le $card.ActualWidth -and $recycleLocal.Content 
     $recycleLocal.Style -eq $back.Style -and (Part $recycleLocal 'band') -and (Part $recycleLocal 'rim')) "Close, Recycle local copy and Open in Steam fit one row ($left to $right of $($card.ActualWidth) px) with the shimmer style"
 Assert-That ($w.FindName('UploadHeading').Text -ceq 'Uploaded to Steam' -and $message.Text -like '*leaderboard*') 'the success dialog explains the optional cleanup'
 Save-Shot '20-upload-done-recycle'
+Save-Shot '25-hybrid-upload-done'
 Press $openSteam; Press $submit
 Assert-That ($steam.Opened -eq 1 -and $steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::Item) -and $steam.Creates -eq 1) 'opens the exact item through the injected link handler, no resubmit'
 Press $back
-Press $shortcut; Press $submit
+Press $upload; Press $submit
 Assert-That ($panel.IsVisible -and $openSteam.IsVisible -and $recycleLocal.IsVisible -and !$submit.IsVisible -and $steam.Creates -eq 1) 'reopening a private upload keeps its link and recycle action without creating a duplicate'
 Press $back
 $w.FindName('SizeBox').Text = '150,5'; Wait-Ui 100; Assert-That ($name.Text -like '*50.5% Bigger*') 'accepts a comma in numbers'
-Assert-That (!$shortcut.IsVisible) 'editing clears the previous success shortcut'
+Assert-That ($upload.IsVisible -and !$upload.IsEnabled) 'editing clears the previous success shortcut'
 $w.FindName('SizeBox').Text = 'abc'; Wait-Ui 100; Assert-That (-not $create.IsEnabled) "bad number: $($status.Text)"
 $w.FindName('SizeBox').Text = '150'; Wait-Ui 100; Assert-That (-not $create.IsEnabled) "same name again: $($status.Text)"
 $name.Text = 'My own name'; $w.FindName('SizeBox').Text = '70'; Wait-Ui 100; Assert-That ($name.Text -eq 'My own name' -and $create.IsEnabled) 'keeps a name I typed'
@@ -297,25 +370,44 @@ Save-Shot '4-many'
 $w.Width = 860; $w.Height = 640; Wait-Ui 300; Save-Shot '5-small'
 $w.FindName('Search').Text = '1wall6targets TE'; Wait-Ui 200; $list.SelectedIndex = 0; Wait-Ui 300
 Assert-That (!$w.FindName('SpeedBox').IsEnabled) 'static targets disable speed changes'
+foreach ($side in 'Before','After') {
+    $layers = @(Layers $side)
+    Assert-That ($layers.Count -eq 5 -and @($layers | Where-Object IsVisible).Count -eq 1 -and $layers[-1].IsVisible -and
+        (Tracks-Ball $side)) "$side hides all four trails for 1wall6targets TE"
+}
 Save-Shot '6-static'
+$search.Text = 'Tall capsule'; $list.SelectedIndex = 0; Wait-Ui 250
+$capsule = $w.FindName('BallBefore')
+$bitmap = $capsule.Fill.ImageSource
+$pixels = [byte[]]::new(4 * $bitmap.PixelWidth * $bitmap.PixelHeight)
+$bitmap.CopyPixels($pixels, 4 * $bitmap.PixelWidth, 0)
+$middle = 4 * $bitmap.PixelWidth * [Math]::Floor($bitmap.PixelHeight / 2)
+Assert-That ($capsule.Width -eq 56 -and $capsule.Height -eq 112 -and $bitmap.PixelHeight -eq 2 * $bitmap.PixelWidth -and
+    $pixels[3] -eq 0 -and $pixels[$middle + 3] -eq 255 -and $pixels[$middle - 1] -eq 255 -and
+    $pixels[$middle - 4] -eq 146 -and $pixels[$middle - 3] -eq 146 -and $pixels[$middle - 2] -eq 146) 'dithered capsule has rounded corners, a full-width middle and an opaque gray rim'
+$w.FindName('SizeBox').Text = '1000'; Wait-Ui 100
+$big = $w.FindName('BallAfter')
+Assert-That ($big.Height -eq 2 * $big.Width -and $big.RenderTransform.Y -gt 0 -and
+    $big.RenderTransform.Y + $big.Height -lt $w.FindName('After').ActualHeight - 8 -and (Tracks-Ball 'After')) 'oversized capsule stays above its ruler at minimum window height'
+$animations.SetValue($null, $windowsAnimations)
 # HP and regen: tick values, get one copy per combination.
 Press ($w.FindName("Reset")); $w.Width = 1120; $w.Height = 860
 function Open-Local($n) { $w.FindName("Search").Text = $n; Wait-Ui 200; $list.SelectedItem = @($list.Items | Where-Object Name -eq $n)[0]; Wait-Ui 300 }
 function Tick($row, $text) { $c = @($w.FindName($row).Children | Where-Object Content -eq $text)[0]; $c.IsChecked = -not $c.IsChecked; Press $c; Wait-Ui 100 }
 $name.Text = ""; Open-Local "tamTargetSwitch Smooth Easy"
-Tick "HealthChips" "200%"; Assert-That ($name.Text -eq "tamTargetSwitch Smooth Easy 200% HP") "one tick: $($name.Text)"
-Write-Output ("from: " + $w.FindName("BeforeInfo").Text.Replace("`n", " | ")); Write-Output ("to:   " + $w.FindName("AfterInfo").Text.Replace("`n", " | "))
-Tick "HealthChips" "50%"; Tick "RegenChips" "50%"; Tick "RegenChips" "80%"; Tick "RegenChips" "100%"; Save-Shot "11-variants"
-Assert-That ($create.Content -eq "Create 6 copies" -and $name.Text -eq "tamTargetSwitch Smooth Easy") "2 x 3 ticks: $($create.Content)"
+Tick "HealthChips" "200"; Assert-That ($name.Text -eq "tamTargetSwitch Smooth Easy 200% HP") "one tick: $($name.Text)"
+Assert-That ($w.FindName('BeforeInfo').Content.Kill -eq '0.40 s' -and $w.FindName('AfterInfo').Content.Kill -eq '0.90 s') 'the facts reflect the selected HP'
+Tick "HealthChips" "50"; Tick "RegenChips" "50"; Tick "RegenChips" "80"; Tick "RegenChips" "100"; Save-Shot "11-variants"
+Assert-That ($create.Content -eq "Create 6 copies" -and $name.Text -eq "tamTargetSwitch Smooth Easy" -and $name.ToolTip -ceq "Start of each name") "2 x 3 ticks: $($create.Content)"
 Press $create; Wait-Ui 300; Write-Output "status: $($status.Text)"
-Assert-That (!$shortcut.IsVisible) 'batch creation has no single-copy shortcut'
+Assert-That ($upload.IsVisible -and !$upload.IsEnabled) 'batch creation has no single-copy shortcut'
 $made = @(Get-ChildItem $lib.ScenarioFolder -Filter "tamTargetSwitch Smooth Easy*" | ForEach-Object BaseName); Assert-That ($made.Count -eq 6) ($made -join "; ")
 $t = [IO.File]::ReadAllText((Join-Path $lib.ScenarioFolder "tamTargetSwitch Smooth Easy 200% HP 50% Regen.sce"))
 Assert-That ($t -match "(?m)^MaxHealth=100\.0" -and $t -match "(?m)^HealthRegenPerSec=50\.0" -and $t -match "(?m)^Timelimit=45\.599998") "HP and regen were saved, timer unchanged"
 $w.FindName("RegenOther").Text = "25"; Wait-Ui 100; Assert-That ($create.Content -eq "Create 2 copies") "typed value adds only new copies: $($status.Text)"
 $w.FindName("RegenOther").Text = "abc"; Wait-Ui 100; Assert-That (-not $create.IsEnabled) "bad regen: $($status.Text)"
 Press ($w.FindName("Reset")); Wait-Ui 100; Assert-That ($create.Content -eq "Create copy" -and -not $create.IsEnabled) "reset clears the ticks"
-foreach ($v in "20%","50%","80%","90%","110%","130%","150%") { Tick "HealthChips" $v }; foreach ($v in "10%","20%","30%","40%","50%","60%","70%","80%","90%") { Tick "RegenChips" $v }
+foreach ($v in "20","50","80","90","110","130","150") { Tick "HealthChips" $v }; foreach ($v in "10","20","30","40","50","60","70","80","90") { Tick "RegenChips" $v }
 Assert-That (-not $create.IsEnabled) "too many: $($status.Text)"; Press ($w.FindName("Reset"))
 
 # Exercise the real list, confirmation and refresh. Only the bin is simulated.
@@ -382,7 +474,7 @@ Press $openSteam; Press $back
 Assert-That ($steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::ExistingItem)) 'Open in Steam targets the earlier private item'
 $list.SelectedIndex = 0
 $null = $list.SelectedItems.Add($list.Items[1])
-Assert-That (!$upload.IsVisible -and !$shortcut.IsVisible) 'multiple copies hide both upload actions'
+Assert-That ($upload.IsVisible -and !$upload.IsEnabled) 'multiple copies disable Upload'
 Press $delete; Confirm-Selection
 Assert-That ($list.Items.Count -eq 1 -and $report.Text -like 'Moved 1*Skipped 1*' -and $report.Text.Contains($list.Items[0].Name) -and $w.Tag -eq $script:unavailable -and $editor.IsVisible) 'partial result names the skipped copy and keeps its editor open'
 $script:unavailable = $null
@@ -393,12 +485,12 @@ $current = $view.GetType().GetField('current', 'Instance,NonPublic').GetValue($v
 Assert-That ($list.Items.Count -eq 0 -and $null -eq $current -and $null -eq $w.Tag -and !$editor.IsVisible -and $w.FindName('EmptyTitle').Text -eq 'Pick a scenario' -and $w.FindName('Empty').IsVisible -and @(Get-ChildItem -LiteralPath $bin).Count -eq 6) 'recycling the open copy clears the editor and shows Pick a scenario'
 $filter.IsChecked = $false
 Open-Local "Whisphere"; Assert-That (-not $w.FindName("HealthChips").IsEnabled) "invincible: $($w.FindName("Note").Text)"; Save-Shot "13-immortal"
-$w.Width = 1100; $w.Height = 760; Open-Local "1w3ts reload"; Tick "HealthChips" "200%"; Save-Shot "12-small"; Tick "HealthChips" "200%"
+$w.Width = 1100; $w.Height = 760; Open-Local "1w3ts reload"; Tick "HealthChips" "200"; Save-Shot "12-small"; Tick "HealthChips" "200"
 # This scenario is only available from the simulated download.
 $w.Width = 1040; $w.Height = 720
 $w.FindName("Search").Text = ""; $list.SelectAll(); $w.FindName("Online").IsChecked = $true
 Assert-That ($list.SelectionMode -eq 'Single' -and $list.SelectedItems.Count -eq 0 -and !$filter.IsVisible -and !$delete.IsVisible -and !$report.IsVisible) 'Online clears multi-selection, hides local controls and enforces single selection'
-Assert-That (!$upload.IsVisible -and !$shortcut.IsVisible) 'Online hides the upload controls'
+Assert-That ($upload.IsVisible -and !$upload.IsEnabled) 'Online disables Upload'
 Wait-For { $list.Items.Count -gt 0 } 20
 Assert-That ($list.Items.Count -eq 50) "online list shows the most played ($($w.FindName("Count").Text))"
 Press ($w.FindName("Refresh")); Wait-For { $list.Items.Count -gt 50 } 20
@@ -418,7 +510,7 @@ Wait-For { $w.FindName("Editor").Visibility -eq "Visible" } 60; Wait-Ui 300
 Assert-That ($w.FindName("Title").Text -eq "Smoothsphere Viscose Easier" -and $online.Fetches -eq 2) "online scenario opens by itself"
 $w.FindName("SizeBox").Text = "130"; $w.FindName("SpeedBox").Text = "90"; Wait-Ui 200; Press $create; Wait-Ui 300; Save-Shot "10-online-done"
 Assert-That (Test-Path -LiteralPath "$($lib.ScenarioFolder)\Smoothsphere Viscose Easier 30% Bigger 10% Slower.sce") "copy of an online scenario is saved"
-Assert-That (!$upload.IsVisible -and !$shortcut.IsVisible) 'no upload from an online result'
+Assert-That ($upload.IsVisible -and !$upload.IsEnabled) 'no upload from an online result'
 $w.FindName("Search").Text = "zzqqxxzzqq"; Wait-Ui 600; Wait-For { $w.FindName("Count").Text -ne "Searching..." } 20
 Assert-That ($w.FindName("Count").Text -eq "Nothing found") "says when nothing is found"
 $w.FindName("Search").Text = ""; $w.FindName("Local").IsChecked = $true; Wait-Ui 600
@@ -439,13 +531,13 @@ $old = [DateTime]::UtcNow.Date.AddDays(-3)
 $tweaks.IsChecked = $true; Wait-Ui 100
 $tabs = $tweaks.Parent
 $right = 0
-$fits = $tabs.ActualWidth -le 290
+$fits = $tabs.ActualWidth -eq 299
 foreach ($tab in $tabs.Children) {
     $pos = $tab.TranslatePoint([Windows.Point]::new(0, 0), $tabs)
     $fits = $fits -and $tab.IsVisible -and $pos.X -ge $right -and $pos.Y -eq 0 -and $tab.ActualWidth -ge $tab.DesiredSize.Width
     $right = $pos.X + $tab.ActualWidth
 }
-Assert-That (($tabs.Children.Content -join '|') -ceq 'On this PC|Online|My tweaks' -and $fits -and $right -le $tabs.ActualWidth) "three tabs fit on one row ($right of $($tabs.ActualWidth) px)"
+Assert-That ((($tabs.Children | Where-Object { $_ -is [Windows.Controls.RadioButton] }).Content -join '|') -ceq 'On this PC|Online|My tweaks' -and $fits -and $right -le $tabs.ActualWidth) "three tabs fit on one row ($right of $($tabs.ActualWidth) px)"
 Assert-That (!$filter.IsVisible -and $delete.IsVisible -and !$delete.IsEnabled -and $list.SelectionMode -eq 'Extended' -and
     $hint.IsVisible -and $hint.Text -eq 'Search your tweaks' -and $refresh.IsEnabled -and $refresh.Content -eq 'Refresh') 'My tweaks has its own search hint, Refresh and multi-select, without the checkbox'
 Press ($w.FindName('Reset'))
@@ -458,14 +550,14 @@ Assert-That (($list.Items.Name -join '|') -ceq "$second|Precision warmup|$first"
     !($list.Items | Where-Object { !$_.IsMine -or !$_.MadeByTweaker -or $_.OnlineId })) 'Refresh finds only local tweaks, newest first and alphabetical for equal times'
 $search.Text = 'viscose'
 Assert-That ($count.Text -eq '1 of 3 tweaks' -and $list.SelectedItem.Path -eq $secondPath -and $editor.IsVisible -and
-    $w.Tag -eq $secondPath -and $name.Text -ceq $latest -and $w.FindName('SizeBox').Text -eq '125' -and $create.IsEnabled -and $upload.IsVisible) 'Refresh and search preserve the selected tweak, draft and editor'
+    $w.Tag -eq $secondPath -and $name.Text -ceq $latest -and $w.FindName('SizeBox').Text -eq '125' -and $create.IsEnabled -and $upload.IsVisible -and $upload.IsEnabled -and $upload.ToolTip -ceq $second) 'Refresh and search preserve the selected tweak, draft and editor'
 $search.Text = ''
 Press $create
 Assert-That (($list.Items.Name -join '|') -ceq "$latest|$second|Precision warmup|$first" -and $count.Text -eq '4 tweaks' -and
-    $list.Items[0].ModifiedUtc -gt $list.Items[1].ModifiedUtc -and $shortcut.IsVisible) 'a newly created copy goes first immediately, ahead of the older saves'
+    $list.Items[0].ModifiedUtc -gt $list.Items[1].ModifiedUtc -and $upload.IsEnabled -and $upload.ToolTip -ceq $latest) 'a newly created copy goes first immediately, ahead of the older saves'
 $list.SelectedIndex = 0; Wait-Ui 150
 Assert-That ($editor.IsVisible -and $w.FindName('Title').Text -ceq $latest -and $upload.IsEnabled -and $upload.IsVisible -and
-    !$shortcut.IsVisible -and $delete.IsEnabled -and $delete.Content -eq 'Delete') 'one selection in My tweaks opens the editor with Upload to Steam and Delete'
+    $upload.ToolTip -ceq $latest -and $delete.IsEnabled -and $delete.Content -eq 'Delete') 'one selection in My tweaks opens the editor with Upload to Steam and Delete'
 Save-Shot '18-my-tweaks'
 $steam.Mode = ''; $creates = $steam.Creates
 Press $upload
@@ -475,7 +567,7 @@ Assert-That ($openSteam.IsVisible -and $steam.Title -ceq $latest -and $steam.Cre
 Press $back
 $search.Text = 'SLOWER'
 Assert-That (($list.Items.Name -join '|') -ceq "$second|$first" -and $count.Text -eq '2 of 4 tweaks' -and
-    !$upload.IsVisible -and !$delete.IsEnabled) 'search counts only matching tweaks and clears actions for a hidden selection'
+    $upload.IsVisible -and !$upload.IsEnabled -and !$delete.IsEnabled) 'search counts only matching tweaks and clears actions for a hidden selection'
 $search.Text = ''
 $local.IsChecked = $true
 Assert-That ($filter.IsVisible -and !$filter.IsChecked -and $hint.Text -eq 'Search your scenarios' -and $list.Items.Count -gt 300) 'On this PC restores its checkbox and full library'
@@ -484,10 +576,10 @@ Assert-That (($list.Items.Name -join '|') -ceq "Precision warmup|$first|$second|
 $tweaks.IsChecked = $true
 $list.SelectedIndex = 0
 $null = $list.SelectedItems.Add($list.Items[1])
-Assert-That ($delete.IsEnabled -and $delete.Content -eq 'Delete 2 selected' -and !$upload.IsVisible) 'multi-select in My tweaks enables batch Delete and hides Upload'
+Assert-That ($delete.IsEnabled -and $delete.Content -eq 'Delete 2 selected' -and $upload.IsVisible -and !$upload.IsEnabled) 'multi-select in My tweaks enables batch Delete and disables Upload'
 $w.FindName('Online').IsChecked = $true
 Assert-That ($list.SelectionMode -eq 'Single' -and !$list.SelectedItems.Count -and !$filter.IsVisible -and !$delete.IsVisible -and
-    !$upload.IsVisible -and !$shortcut.IsVisible -and $hint.Text -eq 'Search all online scenarios') 'Online clears the tweak selection and hides all local controls'
+    $upload.IsVisible -and !$upload.IsEnabled -and $hint.Text -eq 'Search all online scenarios') 'Online clears the tweak selection and hides all local controls'
 $tweaks.IsChecked = $true; Wait-Ui 600
 Assert-That ($list.SelectionMode -eq 'Extended' -and $list.Items[0].Name -ceq $latest -and $count.Text -eq '4 tweaks' -and
     $refresh.IsEnabled -and $refresh.Content -eq 'Refresh' -and !$filter.IsVisible) 'a pending online search cannot replace My tweaks'
@@ -570,11 +662,11 @@ $w.FindName('SizeBox').Text = '125'
 $name.Text = 'Shortcut copy'
 Press $create
 $quick = Join-Path $lib.ScenarioFolder 'Shortcut copy.sce'
-Press $shortcut; Press $submit; Wait-For { $back.IsEnabled } 5
+Press $upload; Press $submit; Wait-For { $back.IsEnabled } 5
 Assert-That ($recycleLocal.IsVisible -and $w.Tag -eq $replacement.Path -and [IO.File]::Exists($quick)) 'the shortcut offers to recycle the newly saved copy'
 Press $recycleLocal; Wait-For { $back.IsEnabled } 10
 Assert-That (![IO.File]::Exists($quick) -and [IO.File]::Exists($replacement.Path) -and $w.Tag -eq $replacement.Path -and
-    $editor.IsVisible -and !$shortcut.IsVisible -and $name.Text -ceq 'Shortcut copy' -and $list.Items.Count -eq 3) 'shortcut cleanup keeps the source and its draft and clears the obsolete shortcut'
+    $editor.IsVisible -and $upload.ToolTip -ceq $replacement.Name -and $name.Text -ceq 'Shortcut copy' -and $list.Items.Count -eq 3) 'shortcut cleanup keeps the source and its draft and clears the obsolete shortcut'
 Press $back
 Assert-That ($create.IsEnabled) 'the editor can save that name again after cleanup'
 
@@ -590,7 +682,10 @@ $ended = $pending.Wait(5000)
 Assert-That ($progress -contains 'Uploading... 25%' -and $running -eq 1 -and $ended -and $pending.Result.Problem -ceq 'Steam stopped before it finished.' -and
     $pending.Result.ItemId -eq [TestWorkshop]::Item -and !(Count-Workers)) 'closing the window ends the running Steam worker at once and keeps its item ID'
 Assert-That ($queued.Wait(5000) -and $queued.Result.Problem -eq 'Scenario Tweaker is closing.' -and $queuedProgress.IsEmpty -and !(Count-Workers)) 'a queued request never starts after the window closes'
-$w2 = [ScenarioTweaker.MainView]::new($null).Window; $w = $w2; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.ShowActivated = $false; $w.Show(); Wait-Ui 400; Save-Shot '7-notfound'; $w.Close()
+$w2 = [ScenarioTweaker.MainView]::new($null).Window; $w = $w2; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.ShowActivated = $false; $w.Show(); Wait-Ui 400
+Assert-That ($w.FindName('PickFolder').IsVisible -and !$w.FindName('Create').IsVisible -and $w.FindName('Upload').IsVisible -and
+    !$w.FindName('Upload').IsEnabled -and $w.FindName('RelicDagger').IsVisible) 'missing library replaces Create with Choose folder'
+Save-Shot '7-notfound'; $w.Close()
 }
 finally {
     if ($w -and $w.IsVisible) { $w.Close() }

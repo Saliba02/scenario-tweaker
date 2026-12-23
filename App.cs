@@ -43,16 +43,17 @@ namespace ScenarioTweaker
     // A row of values to tick, plus a box for any other value.
     class ChipRow
     {
-        readonly WrapPanel panel;
+        readonly Panel panel;
         readonly TextBox other;
         readonly double min, max;
 
-        public ChipRow(WrapPanel panel, TextBox other, string unit, double min, double max, Action changed, params double[] values)
+        public ChipRow(Panel panel, TextBox other, double min, double max, Action changed, params double[] values)
         {
             this.panel = panel; this.other = other; this.min = min; this.max = max;
             foreach (double v in values)
             {
-                var chip = new ToggleButton { Content = v.ToString(CultureInfo.InvariantCulture) + unit, Tag = v };
+                var chip = new ToggleButton { Content = v.ToString(CultureInfo.InvariantCulture), Tag = v };
+                System.Windows.Automation.AutomationProperties.SetName(chip, chip.Content + "%");
                 chip.Click += (s, e) => changed();
                 panel.Children.Add(chip);
             }
@@ -101,9 +102,9 @@ namespace ScenarioTweaker
         bool nameIsMine, busy;
         double phaseBefore, phaseAfter, speedShown = 1;
         bool running, ballsMove;
-        Canvas areaBefore, areaAfter;
-        Rectangle ballBefore, ballAfter;
-        readonly TranslateTransform moveBefore = new TranslateTransform(), moveAfter = new TranslateTransform();
+        readonly Canvas areaBefore, areaAfter;
+        readonly TargetStage before, after;
+        double sizeShown = 1, aspect = 1;
         readonly System.Diagnostics.Stopwatch frameClock = new System.Diagnostics.Stopwatch();
         readonly Motion motion;
 
@@ -111,7 +112,7 @@ namespace ScenarioTweaker
         ListBox list;
         Slider sizeSlider, speedSlider;
         TextBlock status;
-        Button create, delete, upload, uploadThis, recycleLocal;
+        Button create, delete, upload, recycleLocal;
         CheckBox madeByTweaker;
         List<ScenarioInfo> pendingDelete;
         readonly Func<string, bool> recycle;
@@ -162,9 +163,7 @@ namespace ScenarioTweaker
             Get<Button>("CancelDelete").Click += (s, e) => CloseDelete();
             Get<Button>("ConfirmDelete").Click += (s, e) => ConfirmDelete();
             upload = Get<Button>("Upload");
-            uploadThis = Get<Button>("UploadThis");
-            upload.Click += (s, e) => { if (upload.IsVisible && list.SelectedItems.Count == 1) AskUpload(list.SelectedItem as ScenarioInfo); };
-            uploadThis.Click += (s, e) => { if (uploadThis.IsVisible) AskUpload(lastCopy); };
+            upload.Click += (s, e) => AskUpload(UploadCandidate());
             foreach (string name in new[] { "UploadPrivate", "UploadFriends", "UploadPublic" })
                 Get<RadioButton>(name).Checked += (s, e) => UpdateUploadAction();
             Get<Button>("CancelUpload").Click += (s, e) => CloseUpload();
@@ -181,8 +180,8 @@ namespace ScenarioTweaker
             };
             Connect(sizeSlider, sizeBox);
             Connect(speedSlider, speedBox);
-            health = new ChipRow(Get<WrapPanel>("HealthChips"), Get<TextBox>("HealthOther"), "%", 1, 10000, Update, 20, 50, 80, 90, 110, 130, 150, 200, 300);
-            regen = new ChipRow(Get<WrapPanel>("RegenChips"), Get<TextBox>("RegenOther"), "%", 0, 100000, Update, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100);
+            health = new ChipRow(Get<Panel>("HealthChips"), Get<TextBox>("HealthOther"), 1, 10000, Update, 20, 50, 80, 90, 110, 130, 150, 200, 300);
+            regen = new ChipRow(Get<Panel>("RegenChips"), Get<TextBox>("RegenOther"), 0, 100000, Update, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100);
             copyName.TextChanged += (s, e) => { if (!busy) { nameIsMine = copyName.Text.Trim().Length > 0; Update(); } };
             Get<Button>("Reset").Click += (s, e) => { SetPercent(sizeBox, 100); SetPercent(speedBox, 100); health.Clear(); regen.Clear(); Update(); };
             Get<Button>("Refresh").Click += (s, e) => { if (IsOnline) SearchOnline(found.Count > 0); else LoadList(); };
@@ -191,12 +190,15 @@ namespace ScenarioTweaker
             create.Click += (s, e) => Create();
             Window.Loaded += (s, e) => LoadList();
             Window.SourceInitialized += (s, e) => Look.DarkTitleBar(Window);
-            Get<Image>("Art").Source = Look.DottedBall(930);
+            Get<Image>("RelicDagger").Source = Look.RelicDagger();
             areaBefore = Get<Canvas>("Before"); areaAfter = Get<Canvas>("After");
-            ballBefore = Get<Rectangle>("BallBefore"); ballAfter = Get<Rectangle>("BallAfter");
-            ballBefore.RenderTransform = moveBefore; ballAfter.RenderTransform = moveAfter;
-            areaBefore.SizeChanged += (s, e) => PlaceBalls();
-            areaAfter.SizeChanged += (s, e) => PlaceBalls();
+            before = new TargetStage(areaBefore, Get<Rectangle>("BallBefore"), false);
+            after = new TargetStage(areaAfter, Get<Rectangle>("BallAfter"), true);
+            areaBefore.SizeChanged += (s, e) => ConfigureStages();
+            areaAfter.SizeChanged += (s, e) => ConfigureStages();
+            Window.DpiChanged += (s, e) => ConfigureStages();
+            Get<RadioButton>("Dithered").Checked += (s, e) => ConfigureStages();
+            Get<RadioButton>("Solid").Checked += (s, e) => ConfigureStages();
             Window.Activated += (s, e) => Run(true);
             Window.Deactivated += (s, e) => Run(false);
             // A fetch may still be running. Never leave Steam counting KovaaK's as open.
@@ -221,8 +223,8 @@ namespace ScenarioTweaker
             Filter();
             if (library == null) { AskForFolder(); return; }
             if (current != null) return;
-            if (all.Count == 0) Message("No scenarios found", "Download a scenario in KovaaK's, then press Refresh.", false);
-            else Message("Pick a scenario", "Choose one on the left, then make its targets bigger, smaller, faster or slower.", false);
+            if (all.Count == 0) Message("No scenarios found", "Download a scenario in KovaaK's, then press Refresh.");
+            else Message("Pick a scenario", "Choose one on the left, then change its targets.");
         }
 
         bool IsOnline { get { return Get<RadioButton>("Online").IsChecked == true; } }
@@ -231,7 +233,8 @@ namespace ScenarioTweaker
         {
             searchNumber++;
             openNumber++;
-            upload.Visibility = uploadThis.Visibility = Visibility.Collapsed;
+            lastCopy = null;
+            upload.IsEnabled = false;
             list.ItemsSource = null; // clear the selection before changing its mode
             list.SelectionMode = IsOnline ? SelectionMode.Single : SelectionMode.Extended;
             madeByTweaker.Visibility = Get<RadioButton>("Local").IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
@@ -242,7 +245,6 @@ namespace ScenarioTweaker
 
         void SelectionChanged()
         {
-            uploadThis.Visibility = Visibility.Collapsed;
             lastCopy = null;
             int count = list.SelectedItems.Count;
             bool copies = !IsOnline && count > 0 && list.SelectedItems.Cast<ScenarioInfo>().All(x => x.MadeByTweaker);
@@ -251,9 +253,22 @@ namespace ScenarioTweaker
             delete.ToolTip = count > 0 && !copies ? "Only copies made with Scenario Tweaker can be deleted." : null;
             Get<ScrollViewer>("DeleteReport").Visibility = Visibility.Collapsed;
             if (count == 1) Choose((ScenarioInfo)list.SelectedItem);
+            UpdateUpload();
+        }
+
+        ScenarioInfo UploadCandidate()
+        {
+            if (IsOnline || current == null || list.SelectedItems.Count > 1) return null;
+            if (Library.CanUpload(lastCopy)) return lastCopy;
             var item = list.SelectedItem as ScenarioInfo;
-            upload.Visibility = !IsOnline && count == 1 && Library.CanUpload(item) && Equals(Window.Tag, item.Path)
-                ? Visibility.Visible : Visibility.Collapsed;
+            return Library.CanUpload(item) && Equals(Window.Tag, item.Path) ? item : null;
+        }
+
+        void UpdateUpload()
+        {
+            var item = UploadCandidate();
+            upload.IsEnabled = item != null;
+            upload.ToolTip = item == null ? null : item.Name;
         }
 
         void ShowHint(string text)
@@ -378,7 +393,7 @@ namespace ScenarioTweaker
         async Task RefreshAfterDelete(List<DeleteResult> results, int mine)
         {
             if (results.Any(r => r.Recycled && string.Equals(Window.Tag as string, r.Item.Path, StringComparison.OrdinalIgnoreCase)))
-                ShowMessage("Pick a scenario", "Choose one on the left, then make its targets bigger, smaller, faster or slower.");
+                ShowMessage("Pick a scenario", "Choose one on the left, then change its targets.");
             var items = await Task.Run(() => library.List());
             if (mine != loadNumber) return;
             all = items;
@@ -386,17 +401,20 @@ namespace ScenarioTweaker
             Update();
         }
 
-        void Message(string title, string text, bool folder)
+        void Message(string title, string text)
         {
             Get<TextBlock>("EmptyTitle").Text = title;
             Get<TextBlock>("EmptyText").Text = text;
-            Get<Button>("PickFolder").Visibility = folder ? Visibility.Visible : Visibility.Collapsed;
+            Get<Button>("PickFolder").Visibility = library == null ? Visibility.Visible : Visibility.Collapsed;
+            create.Visibility = library == null ? Visibility.Collapsed : Visibility.Visible;
+            create.Content = "Create copy";
+            create.IsEnabled = upload.IsEnabled = false;
         }
 
         void AskForFolder()
         {
             Get<TextBlock>("Count").Text = "";
-            Message("KovaaK's wasn't found", "Choose the folder where Steam installed KovaaK's. It's usually called FPSAimTrainer.", true);
+            Message("KovaaK's wasn't found", "Choose the folder where Steam installed KovaaK's. It's usually called FPSAimTrainer.");
         }
 
         void PickFolder()
@@ -406,7 +424,7 @@ namespace ScenarioTweaker
                 if (d.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
                 library = Library.FromPicked(d.SelectedPath);
             }
-            if (library == null) Message("That isn't the KovaaK's folder", "Look for steamapps, then common, then FPSAimTrainer.", true);
+            if (library == null) Message("That isn't the KovaaK's folder", "Look for steamapps, then common, then FPSAimTrainer.");
             else LoadList();
         }
 
@@ -416,9 +434,10 @@ namespace ScenarioTweaker
         void ShowMessage(string title, string text)
         {
             current = null; Window.Tag = null;
-            Get<DockPanel>("Editor").Visibility = Visibility.Collapsed;
-            Get<StackPanel>("Empty").Visibility = Visibility.Visible;
-            Message(title, text, false);
+            Get<Grid>("Editor").Visibility = Visibility.Collapsed;
+            Get<Grid>("Empty").Visibility = Visibility.Visible;
+            lastCopy = null;
+            Message(title, text);
         }
 
         // Opens a scenario, fetching it through Steam first if it isn't on this PC.
@@ -460,11 +479,11 @@ namespace ScenarioTweaker
             Get<TextBlock>("Title").Text = current.Name;
             Get<TextBlock>("Subtitle").Text = info.Detail;
             Get<ItemsControl>("TargetsList").ItemsSource = current.Targets;
-            Get<StackPanel>("TargetsPanel").Visibility = current.Targets.Count > 1 || current.Targets.Any(t => !t.Selected) ? Visibility.Visible : Visibility.Collapsed;
-            Get<StackPanel>("Empty").Visibility = Visibility.Collapsed;
-            Get<DockPanel>("Editor").Visibility = Visibility.Visible;
+            Get<Border>("TargetsPanel").Visibility = current.Targets.Count > 1 || current.Targets.Any(t => !t.Selected) ? Visibility.Visible : Visibility.Collapsed;
+            Get<Grid>("Empty").Visibility = Visibility.Collapsed;
+            Get<Grid>("Editor").Visibility = Visibility.Visible;
             Update();
-            motion.Settle(Get<DockPanel>("Editor"));
+            motion.Settle(Get<Grid>("Editor"));
         }
 
         // Keeps a slider and its number box in step. The box can go past the slider's ends.
@@ -545,7 +564,8 @@ namespace ScenarioTweaker
             }
             List<Plan> plans = changes == null ? new List<Plan>() : Plans(changes);
             List<Plan> fresh = Fresh(plans);
-            Get<TextBlock>("NameLabel").Text = several ? "Start of each name" : "Name of your copy";
+            copyName.ToolTip = several ? "Start of each name" : "Name of your copy";
+            System.Windows.Automation.AutomationProperties.SetName(copyName, (string)copyName.ToolTip);
             Get<TextBlock>("AfterLabel").Text = several ? "Your copies (first of " + changes.Count + ")" : "Your copy";
             create.Content = several ? "Create " + Math.Max(fresh.Count, 1) + (fresh.Count > 1 ? " copies" : " copy") : "Create copy";
             string problem =
@@ -584,7 +604,7 @@ namespace ScenarioTweaker
         void Say(string text, bool good)
         {
             lastCopy = null;
-            uploadThis.Visibility = Visibility.Collapsed;
+            UpdateUpload();
             status.Text = text;
             status.Foreground = (Brush)Window.FindResource(good ? "Accent" : "Soft");
             status.FontWeight = good ? FontWeights.SemiBold : FontWeights.Normal;
@@ -618,7 +638,7 @@ namespace ScenarioTweaker
             if (!IsOnline && plans.Count == 1 && trouble == null && Library.CanUpload(saved))
             {
                 lastCopy = saved;
-                uploadThis.Visibility = Visibility.Visible;
+                UpdateUpload();
             }
         }
 
@@ -768,38 +788,54 @@ namespace ScenarioTweaker
         void DrawBalls(List<Target> picked, Change change)
         {
             Target t = picked.OrderByDescending(x => x.Radius).FirstOrDefault() ?? current.Targets.FirstOrDefault();
-            if (t == null) return;
+            areaBefore.Visibility = areaAfter.Visibility = t == null ? Visibility.Hidden : Visibility.Visible;
+            if (t == null)
+            {
+                ballsMove = false;
+                Get<ContentControl>("BeforeInfo").Content = Get<ContentControl>("AfterInfo").Content = null;
+                return;
+            }
             double w = Math.Max(t.Radius * 2, 1), h = t.Shape == "Spheroid" ? w : Math.Max(t.Height, w);
-            double fit = 46 / Math.Max(w, h), size = change == null ? 1 : change.Size;
-            Shape(ballBefore, w * fit, h * fit);
-            Shape(ballAfter, w * fit * size, h * fit * size);
-            Get<TextBlock>("BeforeInfo").Text = Describe(t, new Change());
-            Get<TextBlock>("AfterInfo").Text = Describe(t, change ?? new Change());
+            aspect = h / w;
+            sizeShown = change == null ? 1 : change.Size;
+            Get<ContentControl>("BeforeInfo").Content = Describe(t, new Change());
+            Get<ContentControl>("AfterInfo").Content = Describe(t, change ?? new Change());
             speedShown = change == null ? 1 : change.Speed;
-            ballsMove = speedSlider.IsEnabled && SystemParameters.ClientAreaAnimation;
-            PlaceBalls();
+            ballsMove = speedSlider.IsEnabled && Motion.Animations();
+            ConfigureStages();
         }
 
-        string Describe(Target t, Change c)
+        object Describe(Target t, Change c)
         {
-            Func<double, string, string> n = (v, f) => v.ToString(f, CultureInfo.InvariantCulture);
-            var parts = new List<string> { "Size " + n(t.Radius * 2 * c.Size, "0.#") };
-            if (t.Speed > 0) parts.Add("Speed " + n(t.Speed * c.Speed, "0.#"));
+            string kill = null;
             if (current.CanKill && t.Health > 0)
             {
                 double health = t.Health * c.Health;
                 int hits = current.HitsFor(health);
-                if (hits > 0) parts.Add(hits == 1 || !current.HoldToFire ? hits + (current.HoldToFire ? " hit" : " click") + (hits == 1 ? "" : "s") + " to kill" : "Kill in " + n(current.KillTime(health), "0.00") + " s");
+                if (hits > 0) kill = hits == 1 || !current.HoldToFire
+                    ? hits + (current.HoldToFire ? " hit" : " click") + (hits == 1 ? "" : "s")
+                    : current.KillTime(health).ToString("0.00", CultureInfo.InvariantCulture) + " s";
             }
             double heal = c.Regen >= 0 && t.Regen >= 0 ? c.Regen : t.Health > 0 ? t.Regen / (t.Health * c.Health) : 0;
-            if (current.CanKill && heal > 0) parts.Add("Heals " + n(heal * 100, "0.#") + "% a second");
-            return string.Join("  ·  ", parts);
+            return new
+            {
+                Size = (t.Radius * 2 * c.Size).ToString("0.#", CultureInfo.InvariantCulture),
+                Speed = (t.Speed * c.Speed).ToString("0.#", CultureInfo.InvariantCulture),
+                Kill = kill,
+                Heals = current.CanKill && heal > 0 ? (heal * 100).ToString("0.#", CultureInfo.InvariantCulture) + "% a second" : null
+            };
         }
 
-        static void Shape(Rectangle r, double w, double h)
+        void ConfigureStages()
         {
-            r.Width = Math.Max(w, 3); r.Height = Math.Max(h, 3);
-            r.RadiusX = r.RadiusY = r.Width / 2;
+            if (current == null || areaBefore.ActualWidth == 0 || areaAfter.ActualWidth == 0) return;
+            double w = Math.Min(areaBefore.ActualWidth, areaAfter.ActualWidth);
+            double room = Math.Max(0, Math.Min((w - 120) / 2, w / 2 - 28 * Math.Max(1, sizeShown) - 8));
+            double dpi = VisualTreeHelper.GetDpi(Window).DpiScaleX;
+            bool solid = Get<RadioButton>("Solid").IsChecked == true;
+            before.Configure(56, aspect, room, ballsMove, solid, dpi);
+            after.Configure(56 * sizeShown, aspect, room, ballsMove, solid, dpi);
+            PlaceBalls();
         }
 
         // Follows the screen's own refresh rate, and only while this window is the active one,
@@ -814,14 +850,14 @@ namespace ScenarioTweaker
             else CompositionTarget.Rendering -= Animate;
         }
 
-        // Runs hundreds of times a second, so it only moves two balls and looks nothing up.
+        // Runs hundreds of times a second, so it only updates the cached transforms and clips.
         void Animate(object sender, EventArgs e)
         {
             // A real stopwatch, not the frame's own time: that one can repeat, the balls then stand
             // still for a frame, and Windows drops to 64 frames a second thinking nothing moves.
             double dt = Math.Min(frameClock.Elapsed.TotalSeconds, 0.1);
             frameClock.Restart();
-            if (current == null) return;
+            if (current == null || !ballsMove) return;
             phaseBefore += dt * 1.6;
             phaseAfter += dt * 1.6 * speedShown;
             PlaceBalls();
@@ -829,16 +865,8 @@ namespace ScenarioTweaker
 
         void PlaceBalls()
         {
-            Place(areaBefore, ballBefore, moveBefore, ballsMove ? Math.Sin(phaseBefore) : 0);
-            Place(areaAfter, ballAfter, moveAfter, ballsMove ? Math.Sin(phaseAfter) : 0);
-        }
-
-        // Moves with a transform: no new layout, and positions between whole pixels stay smooth.
-        static void Place(Canvas area, Rectangle ball, TranslateTransform move, double at)
-        {
-            double room = Math.Max(0, (area.ActualWidth - 120) / 2);
-            move.X = area.ActualWidth / 2 + at * room - ball.Width / 2;
-            move.Y = area.ActualHeight / 2 + 14 - ball.Height / 2;
+            before.Place(phaseBefore, 1);
+            after.Place(phaseAfter, speedShown);
         }
     }
 }

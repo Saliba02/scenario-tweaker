@@ -330,7 +330,7 @@ namespace ScenarioTweaker
                     {
                         CheckName(name, result);
                         report("Preparing files...");
-                        library.WithUpload(copy, Look.SavePreview, (saved, content, preview, metadata) =>
+                        library.WithUpload(copy, draw: Look.SavePreview, send: (saved, content, preview, metadata) =>
                         {
                             if (saved.Name != name) throw new OnlineException("The name changed. Check your copy again.");
                             if (saved.Description.Contains('\0') || Encoding.UTF8.GetByteCount(saved.Description) >= 8000)
