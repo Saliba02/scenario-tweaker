@@ -1,7 +1,39 @@
 # Drives the real window off-screen against a practice folder, and saves pictures of it.
-param([string]$Shots = [IO.Path]::GetTempPath())
+param([string]$Shots = [IO.Path]::GetTempPath(), [switch]$EntryPoint)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+function Test-DisplayFont($window, $context) {
+    foreach ($weight in 'Normal','Medium','SemiBold') {
+        $face = [Windows.Media.Typeface]::new($window.FontFamily, 'Normal', $weight, 'Normal')
+        $glyph = $null
+        if (!$face.TryGetGlyphTypeface([ref]$glyph) -or $glyph.FamilyNames.Values -notcontains 'Grenze Gotisch' -or
+            $glyph.Weight.ToString() -ne $weight -or $glyph.FontUri.Scheme -ne 'pack') { throw "Missing embedded Grenze Gotisch $weight" }
+        "ok: $context resolves Grenze Gotisch $weight ($($glyph.FontUri))"
+    }
+}
+# ExecuteAssembly makes the real EXE the entry assembly. Use a fresh process so WPF's resource
+# assembly and font caches cannot mask a failure in the LoadFrom host below.
+if ($EntryPoint) {
+    $null = [Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Send, [Action]{
+        $application = [Windows.Application]::Current
+        try {
+            $window = $application.MainWindow
+            $window.WindowStartupLocation = 'Manual'; $window.Left = -6000; $window.ShowActivated = $false; $window.ShowInTaskbar = $false
+            $entry = [Reflection.Assembly]::GetEntryAssembly()
+            if ($entry.GetName().Name -ne 'Scenario Tweaker' -or $entry -ne [Windows.Application]::ResourceAssembly) { throw 'Wrong resource assembly' }
+            $script:results = Test-DisplayFont $window 'Scenario Tweaker.exe'
+        }
+        catch { $script:failure = $_ }
+        finally { $application.Shutdown() }
+    })
+    $exitCode = [AppDomain]::CurrentDomain.ExecuteAssembly("$PSScriptRoot\Scenario Tweaker.exe")
+    if ($failure) { throw $failure }
+    if ($exitCode -or !$results) { throw 'Standalone font check did not run' }
+    $results
+    exit 0
+}
+powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -EntryPoint
+if ($LASTEXITCODE) { throw 'Standalone font check failed' }
 . "$PSScriptRoot\test.ps1" -UploadFixture
 $script:fails = 0
 function Assert-That($ok, $what) { if ($ok) { Write-Output "ok: $what" } else { $script:fails++; Write-Output "FAIL: $what" } }
@@ -76,6 +108,8 @@ Add-PracticeScenario 'tamTargetSwitch Smooth Easy' -time '45.599998'
 Add-PracticeScenario 'Whisphere' -invincible 'true'
 Add-PracticeScenario '1w3ts reload' -speed '0.0' -targets 3
 Add-PracticeScenario 'Local original' -folder $lib.ScenarioFolder
+$longName = 'Wide strafes and smooth tracking advanced practice 30% Bigger 10% Slower 200% HP 100% Regen'
+Add-PracticeScenario $longName
 foreach ($i in 1..300) { Add-PracticeScenario ('Practice {0:000}' -f $i) }
 Add-PracticeScenario 'Smoothsphere Viscose Easier' -folder $tmp
 
@@ -127,6 +161,12 @@ $w = $view.Window; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.Top 
 $w.Show(); Wait-Ui 2500
 Save-Shot '1-start'
 Save-Shot '21-hybrid-empty'
+Save-Shot '26-gothic-empty'
+Test-DisplayFont $w 'PowerShell LoadFrom'
+foreach ($key in 'Local','Online','MyTweaks','Search','Scenarios','MadeByTweaker','EmptyTitle','Title','Dithered','Solid',
+                 'CopyName','Create','Upload','Delete','UploadHeading','DeleteQuestion','RecycleLocal','OpenSteam') {
+    Assert-That ($w.FindName($key).FontFamily -eq $w.FontFamily) "$key inherits the display family"
+}
 $list = $w.FindName('Scenarios'); $create = $w.FindName('Create'); $name = $w.FindName('CopyName'); $status = $w.FindName('Status')
 $upload = $w.FindName('Upload'); $panel = $w.FindName('UploadDialog')
 $submit = $w.FindName('ConfirmUpload'); $back = $w.FindName('CancelUpload'); $openSteam = $w.FindName('OpenSteam')
@@ -164,6 +204,8 @@ $lock = [Windows.Media.Color]::FromRgb(0xD4, 0xD4, 0xD8)
 $pick = @($list.Items | Where-Object Name -eq 'Practice 004')[0]
 $editor = $w.FindName('Editor')
 $dagger = $w.FindName('RelicDagger')
+$art = $w.FindName('StageArt')
+Assert-That ($dagger.Opacity -eq 1 -and !$art.IsVisible) 'only the full-brightness dagger appears on the empty screen'
 Assert-That ($w.FindName('Empty').IsVisible -and $dagger.IsVisible -and $dagger.Source.IsFrozen -and $dagger.Source.PixelWidth -eq 512 -and
     $dagger.Source.PixelHeight -eq 512 -and !$editor.IsVisible -and !$name.IsVisible -and $w.FindName('EmptyTitle').IsVisible -and
     $w.FindName('EmptyText').IsVisible -and $upload.IsVisible -and !$upload.IsEnabled -and $create.IsVisible -and !$create.IsEnabled -and
@@ -173,12 +215,38 @@ $settling = $editor.HasAnimatedProperties -and $editor.RenderTransform.HasAnimat
 Wait-Ui 400
 Assert-That ($settling -and $editor.Opacity -eq 1 -and $editor.RenderTransform.Y -eq 0 -and !$editor.HasAnimatedProperties -and !$editor.RenderTransform.HasAnimatedProperties) 'opening a scenario shows its data at once while the editor fades up and settles, then rests exactly in place'
 Assert-That (!$w.FindName('Empty').IsVisible -and !$dagger.IsVisible -and !$w.FindName('Art') -and !$w.FindName('EmptyText').IsVisible -and
-    $name.IsVisible -and $status.IsVisible -and $editor.IsVisible) 'opening a scenario removes all artwork from the editor'
+    $name.IsVisible -and $status.IsVisible -and $editor.IsVisible) 'opening a scenario hides the empty artwork and shows the editor'
+function Assert-StageArt {
+    $origin = $art.TranslatePoint([Windows.Point]::new(0, 0), $editor)
+    $stage = $editor.RowDefinitions[1]
+    Assert-That ($art.IsVisible -and $art.Opacity -eq 0.16 -and !$art.IsHitTestVisible -and !$art.HasAnimatedProperties -and
+        [object]::ReferenceEquals($art.Source, $dagger.Source) -and $art.Stretch -eq 'Uniform' -and $art.Parent -eq $editor -and
+        [Windows.Controls.Grid]::GetRow($art) -eq 1 -and [Windows.Controls.Grid]::GetColumnSpan($art) -eq 2 -and
+        [Math]::Abs($origin.X + $art.ActualWidth / 2 - $editor.ColumnDefinitions[1].Offset) -le 1 -and $art.ActualHeight -gt 0 -and
+        $art.ClipToBounds -and $origin.Y -ge $stage.Offset -and $origin.Y + $art.ActualHeight -le $editor.RowDefinitions[2].Offset) 'shared 16% dagger is centered on the divider, clipped above sliders and ignores input'
+}
+Assert-StageArt
+foreach ($key in 'Before','After','BeforeInfo','AfterInfo','Dithered','Solid') {
+    $layer = $w.FindName($key)
+    while ($layer -and $layer.Parent -ne $editor) { $layer = $layer.Parent }
+    Assert-That ($layer -and [Windows.Controls.Panel]::GetZIndex($layer) -gt [Windows.Controls.Panel]::GetZIndex($art)) "$key sits above the stage art"
+}
+$mono = 'Cascadia Mono, Consolas'
+foreach ($key in 'SizeBox','SpeedBox','HealthOther','RegenOther') {
+    Assert-That ($w.FindName($key).FontFamily.Source -eq $mono) "$key keeps tabular numbers"
+}
+foreach ($key in 'BeforeInfo','AfterInfo') {
+    $presenter = [Windows.Media.VisualTreeHelper]::GetChild($w.FindName($key), 0)
+    $facts = [Windows.Media.VisualTreeHelper]::GetChild($presenter, 0)
+    $families = $facts.Children | ForEach-Object { $_.FontFamily.Source }
+    Assert-That (($families -join '|') -eq (@($w.FontFamily.Source, $mono) * 4 -join '|')) "$key uses Grenze Gotisch labels and monospace values"
+}
 foreach ($key in 'HealthChips','RegenChips') {
     $chips = $w.FindName($key)
     $labels = if ($key -eq 'HealthChips') { '20|50|80|90|110|130|150|200|300' } else { '10|20|30|40|50|60|70|80|90|100' }
     Assert-That ($chips -is [Windows.Controls.Primitives.UniformGrid] -and $chips.Columns -eq 5 -and
         ($chips.Children.Content -join '|') -ceq $labels) "$key shows the numeric presets in five columns"
+    Assert-That (!($chips.Children | Where-Object { $_.FontFamily.Source -ne $mono })) "$key keeps monospace presets"
 }
 $row = Row-Of $pick; $root = Part $row 'root'
 $order = @('halo', 'b', 'wash', 'band', 'rim') | ForEach-Object { $root.Children.IndexOf((Part $row $_)) }
@@ -281,6 +349,12 @@ foreach ($side in 'Before','After') {
 }
 $beforeInk = $w.FindName('BallBefore').Fill
 $afterInk = $w.FindName('BallAfter').Fill
+foreach ($ink in $beforeInk,$afterInk) {
+    $image = $ink.ImageSource
+    $dots = [int[]]::new($image.PixelWidth * $image.PixelHeight)
+    $image.CopyPixels($dots, 4 * $image.PixelWidth, 0)
+    Assert-That ($dots -contains 0xFF09090B -and $dots -contains 0) 'unlit dither pixels mask the dagger while the outside stays transparent'
+}
 In-Front $true; Wait-Ui 260
 # Capture both styles on the same frame near mid-travel, where all four steps are distinct.
 Wait-For { [Math]::Abs($w.FindName('BallBefore').RenderTransform.X + 28 - $w.FindName('Before').ActualWidth / 2) -lt 35 } 3
@@ -292,6 +366,7 @@ foreach ($side in 'Before','After') {
 }
 Assert-That ($beforeInk -eq $w.FindName('BallBefore').Fill -and $afterInk -eq $w.FindName('BallAfter').Fill) 'motion reuses both bitmap brushes'
 Save-Shot '22-hybrid-editor-dithered'
+Save-Shot '27-gothic-editor-dithered'
 $solid.IsChecked = $true; Wait-Ui 100
 foreach ($side in 'Before','After') {
     $layers = @(Layers $side)
@@ -302,6 +377,8 @@ foreach ($side in 'Before','After') {
         $layers[3].Opacity -eq 0.34 -and $layers[4].Opacity -eq 1 -and (Tracks-Ball $side)) "$side switches to solid with four fading steps"
 }
 Save-Shot '23-hybrid-editor-solid'
+Assert-StageArt
+Save-Shot '28-gothic-editor-solid'
 $dither.IsChecked = $true; Wait-Ui 100
 Assert-That ($w.FindName('BallAfter').Fill.ImageSource.IsFrozen -and $w.FindName('BallBefore').Fill.ImageSource.IsFrozen) 'switching back restores dithered targets'
 Save-Shot '2-edit'
@@ -355,6 +432,7 @@ Assert-That ($fits -and $right -le $card.ActualWidth -and $recycleLocal.Content 
 Assert-That ($w.FindName('UploadHeading').Text -ceq 'Uploaded to Steam' -and $message.Text -like '*leaderboard*') 'the success dialog explains the optional cleanup'
 Save-Shot '20-upload-done-recycle'
 Save-Shot '25-hybrid-upload-done'
+Save-Shot '30-gothic-upload-done'
 Press $openSteam; Press $submit
 Assert-That ($steam.Opened -eq 1 -and $steam.Link -eq ('steam://url/CommunityFilePage/' + [TestWorkshop]::Item) -and $steam.Creates -eq 1) 'opens the exact item through the injected link handler, no resubmit'
 Press $back
@@ -370,6 +448,34 @@ $w.FindName('Search').Text = 'WhisphereRawControl 80'; Wait-Ui 200; $list.Select
 Assert-That ($w.FindName('TargetsList').Items.Count -eq 4 -and $w.FindName('TargetsPanel').IsVisible) 'multiple targets open together'
 Save-Shot '4-many'
 $w.Width = 860; $w.Height = 640; Wait-Ui 300; Save-Shot '5-small'
+Assert-StageArt
+$search.Text = 'Wide strafes'; $list.SelectedIndex = 0; Wait-Ui 300
+$title = $w.FindName('Title')
+$rowText = [Windows.Media.VisualTreeHelper]::GetChild((Part (Row-Of $list.SelectedItem) 'rim').Child, 0).Children[0]
+Assert-That ($rowText.Text -ceq $longName -and $rowText.TextWrapping -eq 'Wrap' -and $rowText.ActualHeight -gt 40 -and
+    $rowText.FontFamily -eq $w.FontFamily -and $title.Text -ceq $longName -and $title.ToolTip -ceq $longName -and
+    $title.ActualHeight -gt 40 -and $title.ActualHeight -lt $editor.RowDefinitions[0].ActualHeight) 'long names wrap in the scenario list and fit the two-line editor heading'
+function Assert-CopyName($what) {
+    $box = $name.Parent
+    $top = $box.TranslatePoint([Windows.Point]::new(0, 0), $w.Content).Y
+    $above = $top - ($w.Content.ActualHeight - 72)
+    $below = $w.Content.ActualHeight - $top - $box.ActualHeight
+    $viewer = Part $name 'PART_ContentHost'
+    $gap = $status.TranslatePoint([Windows.Point]::new(0, 0), $name).Y - $name.ActualHeight
+    Assert-That ($name.LineCount -eq 2 -and $viewer.ExtentHeight -le $viewer.ViewportHeight -and $gap -ge 1 -and
+        $above -ge 4 -and $below -ge 4 -and [Math]::Abs($above - $below) -le 2) "$what shows both lines above the status, centered in the dock ($above px above, $below px below)"
+}
+Assert-That ($w.ActualWidth -eq 1100 -and $w.ActualHeight -eq 760) 'the footer is checked at the smallest window size'
+Assert-CopyName 'a long copy name'
+Save-Shot '31-gothic-long-name'
+$draft = $name.Text
+$name.Text = 'W' * $name.MaxLength; Wait-Ui 100
+Assert-CopyName 'the widest 100-letter copy name'
+$rest = $status.TranslatePoint([Windows.Point]::new(0, 0), $w.Content).Y
+$null = [Windows.Input.Keyboard]::Focus($name); Wait-Ui 100
+Assert-That ($name.IsKeyboardFocused -and $status.TranslatePoint([Windows.Point]::new(0, 0), $w.Content).Y -eq $rest) 'editing the copy name does not move the status'
+[Windows.Input.Keyboard]::ClearFocus()
+$name.Text = $draft
 $w.FindName('Search').Text = '1wall6targets TE'; Wait-Ui 200; $list.SelectedIndex = 0; Wait-Ui 300
 Assert-That (!$w.FindName('SpeedBox').IsEnabled) 'static targets disable speed changes'
 foreach ($side in 'Before','After') {

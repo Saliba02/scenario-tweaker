@@ -34,12 +34,20 @@ namespace ScenarioTweaker
             catch (EntryPointNotFoundException) { }
         }
 
+        public static FontFamily DisplayFont()
+        {
+            // PowerShell has no entry assembly. WPF needs one to enumerate embedded font families.
+            if (Application.ResourceAssembly == null) Application.ResourceAssembly = typeof(Look).Assembly;
+            var fonts = new Uri(System.IO.Packaging.PackUriHelper.UriSchemePack + "://application:,,,/Scenario Tweaker;component/fonts/");
+            return new FontFamily(fonts, "./#Grenze Gotisch, Segoe UI Variable Text, Segoe UI");
+        }
+
         static Stream DaggerStream()
         {
             return typeof(Look).Assembly.GetManifestResourceStream("RelicDagger.png");
         }
 
-        public static BitmapSource RelicDagger()
+        static readonly Lazy<BitmapSource> daggerImage = new Lazy<BitmapSource>(() =>
         {
             using (var stream = DaggerStream())
             {
@@ -47,7 +55,9 @@ namespace ScenarioTweaker
                 image.Freeze();
                 return image;
             }
-        }
+        });
+
+        public static BitmapSource RelicDagger() { return daggerImage.Value; }
 
         // Read only the suffix produced by Scenario.SuggestName. Leave custom titles intact.
         internal static string CoverTitle(string name, out string changes)
@@ -95,29 +105,66 @@ namespace ScenarioTweaker
                 string changes;
                 string title = CoverTitle(name, out changes);
                 g.TextRenderingHint = Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                DrawLine(g, title, "Segoe UI Semibold", 38, 430, Drawing.Brushes.White);
-                if (changes.Length > 0) DrawLine(g, changes, "Consolas", 27, 471, muted);
+                DrawTitle(g, title);
+                if (changes.Length > 0)
+                    using (var mono = new Drawing.FontFamily("Consolas"))
+                        DrawLine(g, changes, mono, 27, 20, 471, muted);
                 using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
                     image.Save(file, Drawing.Imaging.ImageFormat.Png);
             }
         }
 
-        static void DrawLine(Drawing.Graphics g, string text, string face, int size, int baseline, Drawing.Brush ink)
+        static void DrawTitle(Drawing.Graphics g, string title)
         {
-            using (var format = Drawing.StringFormat.GenericTypographic)
+            // Each worker owns its collection. Keep the font pinned until GDI+ releases the family.
+            using (var reader = new BinaryReader(typeof(Look).Assembly.GetManifestResourceStream("GrenzeGotisch-SemiBold.ttf")))
+            {
+                var bytes = reader.ReadBytes((int)reader.BaseStream.Length);
+                var pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+                try
+                {
+                    using (var fonts = new Drawing.Text.PrivateFontCollection())
+                    {
+                        fonts.AddMemoryFont(pin.AddrOfPinnedObject(), bytes.Length);
+                        using (var family = fonts.Families.Single())
+                            DrawLine(g, title, family, 42, 22, 430, Drawing.Brushes.White);
+                    }
+                }
+                finally { pin.Free(); }
+            }
+        }
+
+        static void DrawLine(Drawing.Graphics g, string text, Drawing.FontFamily family, int size, int minimum, int baseline, Drawing.Brush ink)
+        {
+            // GDI+ substitutes CJK, but can leave boxes for emoji. Keep those runs on the same baseline.
+            string[] runs = Regex.Split(text, @"((?:[\uD83C-\uD83E][\uDC00-\uDFFF][\uFE0F\u200D]*)+)");
+            var widths = new float[runs.Length];
+            // GenericTypographic is one native object for the whole process. Copy it before changing flags.
+            using (var format = new Drawing.StringFormat(Drawing.StringFormat.GenericTypographic))
             {
                 format.FormatFlags |= Drawing.StringFormatFlags.NoWrap;
-                for (; size >= 20; size--)
-                using (var font = new Drawing.Font(face, size, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel))
-                using (var family = font.FontFamily)
+                if (runs.Length > 1) format.FormatFlags |= Drawing.StringFormatFlags.MeasureTrailingSpaces;
+                for (; size >= minimum; size--)
+                using (var font = new Drawing.Font(family, size, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel))
+                using (var emoji = runs.Length == 1 ? null : new Drawing.Font("Segoe UI Emoji", size, Drawing.GraphicsUnit.Pixel))
+                using (var emojiFamily = emoji == null ? null : emoji.FontFamily)
                 {
-                    float width = g.MeasureString(text, font, int.MaxValue, format).Width;
-                    if (width > 440 && size > 20) continue;
-                    float ascent = (float)size * family.GetCellAscent(font.Style) / family.GetEmHeight(font.Style);
+                    for (int i = 0; i < runs.Length; i++)
+                        widths[i] = g.MeasureString(runs[i], i % 2 == 0 ? font : emoji, int.MaxValue, format).Width;
+                    float width = widths.Sum();
+                    if (width > 440 && size > minimum) continue;
                     // Even a 100-character custom title must stay inside the frame.
-                    g.TranslateTransform(36, baseline - ascent);
+                    g.TranslateTransform(36, baseline);
                     if (width > 440) g.ScaleTransform(440 / width, 1);
-                    g.DrawString(text, font, ink, 0, 0, format);
+                    float x = 0;
+                    for (int i = 0; i < runs.Length; i++)
+                    {
+                        var face = i % 2 == 0 ? font : emoji;
+                        var metrics = i % 2 == 0 ? family : emojiFamily;
+                        float ascent = (float)size * metrics.GetCellAscent(face.Style) / metrics.GetEmHeight(face.Style);
+                        g.DrawString(runs[i], face, ink, x, -ascent, format);
+                        x += widths[i];
+                    }
                     g.ResetTransform();
                     return;
                 }

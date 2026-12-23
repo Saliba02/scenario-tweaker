@@ -15,7 +15,7 @@ if ($UploadOnly -or $UploadFixture) {
         $compiler = New-Object Microsoft.CSharp.CSharpCodeProvider
         $parameters = New-Object CodeDom.Compiler.CompilerParameters
         $parameters.GenerateInMemory = $true
-        $parameters.ReferencedAssemblies.AddRange([string[]]@($app.Location, 'System.dll', 'System.Core.dll', 'System.Xaml.dll',
+        $parameters.ReferencedAssemblies.AddRange([string[]]@($app.Location, 'System.dll', 'System.Core.dll', 'System.Xaml.dll', 'System.Drawing.dll',
             [Windows.Media.Imaging.PngBitmapDecoder].Assembly.Location, [Windows.Point].Assembly.Location))
         $compiled = $compiler.CompileAssemblyFromSource($parameters, $code)
         if ($compiled.Errors.HasErrors) { throw (($compiled.Errors | ForEach-Object { "Line $($_.Line): $($_.ErrorText)" }) -join [Environment]::NewLine) }
@@ -30,6 +30,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Drawing = System.Drawing;
 using ScenarioTweaker;
 
 public static class Background
@@ -170,6 +171,39 @@ public class TestWorkshop : IWorkshop
         }
     }
 
+    // Compare the rendered title with the original typeface on disk, independent of the embedded copy.
+    static void CheckCoverFace(byte[] cover, string title, bool emoji = false)
+    {
+        string folder = Path.GetDirectoryName(typeof(Library).Assembly.Location);
+        using (var fonts = new Drawing.Text.PrivateFontCollection())
+        using (var stream = new MemoryStream(cover))
+        using (var actual = new Drawing.Bitmap(stream))
+        using (var expected = new Drawing.Bitmap(512, 512))
+        using (var g = Drawing.Graphics.FromImage(expected))
+        using (var format = new Drawing.StringFormat(Drawing.StringFormat.GenericTypographic))
+        {
+            if (!emoji) fonts.AddFontFile(Path.Combine(folder, "Fonts", "GrenzeGotisch-SemiBold.ttf"));
+            using (var family = emoji ? new Drawing.FontFamily("Segoe UI Emoji") : fonts.Families.Single())
+            using (var font = new Drawing.Font(family, 42, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel))
+            {
+                Check(family.Name.StartsWith(emoji ? "Segoe UI Emoji" : "Grenze Gotisch"), "reference font");
+                g.Clear(Drawing.Color.FromArgb(9, 9, 11));
+                g.PixelOffsetMode = Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.TextRenderingHint = Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                format.FormatFlags |= Drawing.StringFormatFlags.NoWrap;
+                g.TranslateTransform(36, 430);
+                float ascent = 42f * family.GetCellAscent(font.Style) / family.GetEmHeight(font.Style);
+                g.DrawString(title, font, Drawing.Brushes.White, 0, -ascent, format);
+            }
+            for (int y = 386; y < 441; y++)
+                for (int x = 24; x < 488; x++)
+                    Check(actual.GetPixel(x, y) == expected.GetPixel(x, y), emoji ? "target emoji pixels" : "Grenze Gotisch SemiBold title pixels");
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern int GetGuiResources(IntPtr process, int flags);
+
     static void CheckCovers(Library lib)
     {
         var cases = new[] {
@@ -193,9 +227,39 @@ public class TestWorkshop : IWorkshop
                 return steam.Run(lib, copy);
             }).GetAwaiter().GetResult();
             Check(result.Problem == null && steam.ValidPackage && steam.Cover != null, "MTA cover " + sample[0] + " " + result.Problem);
-            if (sample == cases[0]) File.WriteAllBytes(Path.Combine(Path.GetTempPath(), "24-workshop-cover.png"), steam.Cover);
+            if (sample == cases[0])
+            {
+                CheckCoverFace(steam.Cover, sample[1]);
+                File.WriteAllBytes(Path.Combine(Path.GetTempPath(), "24-workshop-cover.png"), steam.Cover);
+                File.WriteAllBytes(Path.Combine(Path.GetTempPath(), "29-gothic-workshop-cover.png"), steam.Cover);
+            }
         }
         Console.WriteLine("ok: five MTA covers with exact titles, change labels, opaque 512x512 zinc pixels, frame, divider, dagger and text");
+
+        // Local filenames are ASCII only. Exercise Unicode and punctuation directly at the cover boundary.
+        var save = (Action<string, string>)Delegate.CreateDelegate(typeof(Action<string, string>), look.GetMethod("SavePreview"));
+        var names = new[] { "Track \u4e16\u754c", "Aim \U0001f3af", new string('W', 100), "A/B: ?! <test>", "T\u00e9st \u2014 10% Faster", "\U0001f3af" };
+        Action<int> draw = i => {
+            Check(System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.MTA, "MTA preview");
+            string path = Path.Combine(lib.ScenarioFolder, "cover-" + i + ".png");
+            string name = names[i % names.Length];
+            save(path, name);
+            Check(ValidCover(path, name.EndsWith("10% Faster")), "odd cover " + i);
+            if (i == names.Length - 1) CheckCoverFace(File.ReadAllBytes(path), name, true);
+        };
+        Task.Run(() => {
+            Parallel.For(0, names.Length, draw);
+            using (var process = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                int before = GetGuiResources(process.Handle, 0);
+                Parallel.For(names.Length, names.Length + 30, draw);
+                int after = GetGuiResources(process.Handle, 0);
+                Check(after == before, "GDI handles " + before + " -> " + after);
+                Check((Drawing.StringFormat.GenericTypographic.FormatFlags & (Drawing.StringFormatFlags.NoWrap | Drawing.StringFormatFlags.MeasureTrailingSpaces)) == 0,
+                    "covers leave the shared text format alone");
+                Console.WriteLine("ok: Grenze Gotisch SemiBold matches the TTF, Unicode and long names, 30 concurrent MTA renders, GDI handles {0} -> {1}", before, after);
+            }
+        }).GetAwaiter().GetResult();
     }
 
     public bool? ExpectChanges;
@@ -465,6 +529,7 @@ public static class TestEntry
             [IO.File]::WriteAllText($source, $workshopFixture + [Environment]::NewLine + $entry)
             $net = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
             $output = & "$net\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /platform:x64 /main:TestEntry "/out:$exe" `
+                "/resource:$PSScriptRoot\Fonts\GrenzeGotisch-SemiBold.ttf,GrenzeGotisch-SemiBold.ttf" `
                 "/resource:$PSScriptRoot\RelicDagger.png,RelicDagger.png" /r:System.Drawing.dll `
                 "/lib:$net,$net\WPF" /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll `
                 /r:System.Xaml.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.dll /r:System.Web.Extensions.dll `

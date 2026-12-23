@@ -145,6 +145,7 @@ namespace ScenarioTweaker
             this.fetch = fetch;
             using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Window.xaml"))
                 Window = (Window)XamlReader.Load(s);
+            Window.FontFamily = Look.DisplayFont();
             motion = new Motion(Window);
             search = Get<TextBox>("Search"); sizeBox = Get<TextBox>("SizeBox"); speedBox = Get<TextBox>("SpeedBox");
             copyName = Get<TextBox>("CopyName"); list = Get<ListBox>("Scenarios"); status = Get<TextBlock>("Status");
@@ -191,6 +192,7 @@ namespace ScenarioTweaker
             Window.Loaded += (s, e) => LoadList();
             Window.SourceInitialized += (s, e) => Look.DarkTitleBar(Window);
             Get<Image>("RelicDagger").Source = Look.RelicDagger();
+            Get<Image>("StageArt").Source = Look.RelicDagger();
             areaBefore = Get<Canvas>("Before"); areaAfter = Get<Canvas>("After");
             before = new TargetStage(areaBefore, Get<Rectangle>("BallBefore"), false);
             after = new TargetStage(areaAfter, Get<Rectangle>("BallAfter"), true);

@@ -2,7 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Scenario Tweaker" Width="1120" Height="820" MinWidth="1100" MinHeight="760"
         WindowStartupLocation="CenterScreen" Background="#09090B" Foreground="#F2F2F3"
-        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" UseLayoutRounding="True">
+        FontSize="15" UseLayoutRounding="True">
   <Window.Resources>
     <SolidColorBrush x:Key="Ink" Color="#F2F2F3"/>
     <SolidColorBrush x:Key="Soft" Color="#929299"/>
@@ -19,7 +19,7 @@
       <Setter Property="Padding" Value="20,16"/>
     </Style>
     <Style x:Key="Heading" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontSize" Value="16"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
 
@@ -61,7 +61,7 @@
     </Style>
     <Style x:Key="Detail" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource Soft}"/>
-      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontSize" Value="14.5"/>
       <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
       <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
     </Style>
@@ -73,13 +73,12 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="TextBox">
-            <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,1">
+            <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,1">
               <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="b" Property="BorderBrush" Value="#6A6A72"/>
-                <Setter TargetName="b" Property="BorderThickness" Value="0,0,0,1"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -88,6 +87,7 @@
     </Style>
     <Style x:Key="Well" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
       <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+      <Setter Property="FontSize" Value="14"/>
       <Setter Property="TextAlignment" Value="Right"/>
       <Setter Property="Width" Value="88"/>
       <Setter Property="Height" Value="30"/>
@@ -118,20 +118,25 @@
       </Setter>
     </Style>
 
+    <Style x:Key="FactValue" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
     <DataTemplate x:Key="Facts">
-      <Grid x:Name="facts" TextElement.FontSize="13" TextElement.FontFamily="Cascadia Mono, Consolas">
+      <Grid x:Name="facts" TextElement.FontSize="14">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="62"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
-        <Grid.RowDefinitions><RowDefinition Height="19"/><RowDefinition Height="19"/><RowDefinition Height="19"/></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/></Grid.RowDefinitions>
         <TextBlock Text="Size" Foreground="{StaticResource Soft}"/>
-        <TextBlock Grid.Column="1" Text="{Binding Size}"/>
+        <TextBlock Grid.Column="1" Style="{StaticResource FactValue}" Text="{Binding Size}"/>
         <TextBlock Grid.Row="1" Text="Speed" Foreground="{StaticResource Soft}"/>
-        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Speed}"/>
+        <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource FactValue}" Text="{Binding Speed}"/>
         <TextBlock x:Name="killLabel" Grid.Row="2" Text="Kill in" Foreground="{StaticResource Soft}"/>
-        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Kill}"/>
+        <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource FactValue}" Text="{Binding Kill}"/>
         <TextBlock x:Name="healLabel" Grid.Row="2" Grid.Column="2" Text="Heals" Margin="18,0,10,0" Foreground="{StaticResource Soft}"/>
-        <TextBlock Grid.Row="2" Grid.Column="3" Text="{Binding Heals}"/>
+        <TextBlock Grid.Row="2" Grid.Column="3" Style="{StaticResource FactValue}" Text="{Binding Heals}"/>
       </Grid>
       <DataTemplate.Triggers>
         <DataTrigger Binding="{Binding}" Value="{x:Null}"><Setter TargetName="facts" Property="Visibility" Value="Collapsed"/></DataTrigger>
@@ -141,6 +146,7 @@
     </DataTemplate>
 
     <Style TargetType="Button">
+      <Setter Property="FontWeight" Value="Medium"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Padding" Value="14,8"/>
       <Setter Property="Background" Value="#232327"/>
@@ -284,10 +290,10 @@
       <Setter Property="BorderThickness" Value="0,1,0,0"/>
       <Setter Property="Margin" Value="0"/>
       <Setter Property="Padding" Value="0"/>
-      <Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="FontSize" Value="14.5"/>
     </Style>
     <Style x:Key="Mode" TargetType="RadioButton" BasedOn="{StaticResource Tab}">
-      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontSize" Value="14"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Padding" Value="8,3"/>
     </Style>
@@ -334,7 +340,7 @@
               <Border x:Name="b" Background="Transparent" CornerRadius="5"/>
               <Border x:Name="wash" Background="{StaticResource Wash}" CornerRadius="5" Opacity="0" IsHitTestVisible="False"/>
               <Border x:Name="band" Background="{StaticResource Band}" CornerRadius="5" Opacity="0" IsHitTestVisible="False"/>
-              <Border x:Name="rim" BorderBrush="#003F3F46" BorderThickness="1" CornerRadius="5" Padding="13,5"><ContentPresenter/></Border>
+              <Border x:Name="rim" BorderBrush="#003F3F46" BorderThickness="1" CornerRadius="5" Padding="13,4"><ContentPresenter/></Border>
             </Grid>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#121214"/><Setter Property="Foreground" Value="White"/></Trigger>
@@ -357,7 +363,7 @@
       <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
         <DockPanel>
           <Border DockPanel.Dock="Top" Style="{StaticResource Section}" Height="56">
-            <TextBlock Text="Scenario Tweaker" FontSize="18" FontWeight="SemiBold" Margin="18,0" VerticalAlignment="Center"/>
+            <TextBlock Text="Scenario Tweaker" FontSize="22" FontWeight="SemiBold" Margin="18,0" VerticalAlignment="Center"/>
           </Border>
           <Border DockPanel.Dock="Top" Style="{StaticResource Section}" Height="44">
             <Grid>
@@ -378,10 +384,10 @@
             </Grid>
           </Border>
           <Border DockPanel.Dock="Top" Height="40" Style="{StaticResource Section}" Visibility="{Binding Visibility, ElementName=MadeByTweaker}">
-            <CheckBox x:Name="MadeByTweaker" Content="Made by Tweaker" FontSize="13.5" Foreground="#C4C4C8" Margin="18,0" VerticalAlignment="Center"/>
+            <CheckBox x:Name="MadeByTweaker" Content="Made by Tweaker" FontSize="14.5" Foreground="#C4C4C8" Margin="18,0" VerticalAlignment="Center"/>
           </Border>
           <ScrollViewer x:Name="DeleteReport" DockPanel.Dock="Bottom" MaxHeight="96" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Margin="18,8">
-            <TextBlock x:Name="DeleteStatus" FontSize="12" Foreground="{StaticResource Soft}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock x:Name="DeleteStatus" FontSize="13.5" Foreground="{StaticResource Soft}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
           </ScrollViewer>
           <ListBox x:Name="Scenarios" SelectionMode="Extended" Background="Transparent" BorderThickness="0" Padding="3,2" AutomationProperties.Name="Scenarios"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingStackPanel.IsVirtualizing="True" VirtualizingStackPanel.VirtualizationMode="Recycling">
@@ -398,8 +404,8 @@
             <ListBox.ItemTemplate>
               <DataTemplate>
                 <StackPanel>
-                  <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
-                  <TextBlock Text="{Binding Detail}" Foreground="#85858C" FontSize="11.5" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock Text="{Binding Name}" TextWrapping="Wrap" ToolTip="{Binding Name}"/>
+                  <TextBlock Text="{Binding Detail}" Foreground="#85858C" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
                 </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
@@ -420,13 +426,19 @@
         </Grid.RowDefinitions>
         <Border Style="{StaticResource Section}" Grid.ColumnSpan="2">
           <DockPanel Margin="20,0" VerticalAlignment="Center">
-            <TextBlock x:Name="Title" FontSize="18" FontWeight="SemiBold" MaxWidth="610" TextTrimming="CharacterEllipsis"
-                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <Viewbox StretchDirection="DownOnly" MaxHeight="46">
+              <TextBlock x:Name="Title" FontSize="26" FontWeight="SemiBold" MaxWidth="610" MaxHeight="78" LineHeight="26" Margin="0,3,0,-3"
+                         LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                         ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            </Viewbox>
             <TextBlock x:Name="Subtitle" Style="{StaticResource Detail}" Margin="14,0,0,0" VerticalAlignment="Center"/>
           </DockPanel>
         </Border>
 
-        <Border Grid.Row="1" Style="{StaticResource Section}">
+        <Image x:Name="StageArt" Grid.Row="1" Grid.ColumnSpan="2" Panel.ZIndex="0" Opacity="0.16"
+               Stretch="Uniform" Margin="0,10,0,16" ClipToBounds="True" IsHitTestVisible="False"
+               HorizontalAlignment="Center" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
+        <Border Grid.Row="1" Panel.ZIndex="1" Style="{StaticResource Section}">
           <DockPanel>
             <StackPanel DockPanel.Dock="Top" Margin="20,14,20,0">
               <TextBlock Text="Original" Style="{StaticResource Heading}" Height="26" Foreground="{StaticResource Soft}"/>
@@ -437,11 +449,11 @@
             </Canvas>
           </DockPanel>
         </Border>
-        <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Section}">
+        <Border Grid.Row="1" Grid.Column="1" Panel.ZIndex="1" Style="{StaticResource Section}">
           <DockPanel>
             <StackPanel DockPanel.Dock="Top" Margin="20,14,20,0">
               <DockPanel Height="26">
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,-3,-8,0" VerticalAlignment="Top">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,-1,-8,0" VerticalAlignment="Top">
                   <RadioButton x:Name="Dithered" Style="{StaticResource Mode}" Content="Dithered" IsChecked="True"/>
                   <Border Background="#3A3A40" Width="1" Height="14"/>
                   <RadioButton x:Name="Solid" Style="{StaticResource Mode}" Content="Solid"/>
@@ -499,7 +511,7 @@
             <UniformGrid x:Name="RegenChips" Columns="5" Margin="-2,0"/>
           </DockPanel>
         </Border>
-        <Border Grid.Row="1" Grid.RowSpan="3" Grid.Column="1" Width="1" HorizontalAlignment="Left" Background="{StaticResource Line}"/>
+        <Border Grid.Row="1" Grid.RowSpan="3" Grid.Column="1" Panel.ZIndex="2" Width="1" HorizontalAlignment="Left" Background="{StaticResource Line}"/>
         <Border Grid.Row="4" Grid.ColumnSpan="2" x:Name="TargetsPanel" Style="{StaticResource Section}" Padding="20,8" Visibility="Collapsed">
           <StackPanel>
             <TextBlock x:Name="TargetsTitle" Style="{StaticResource Heading}" Margin="0,0,0,4"/>
@@ -508,7 +520,7 @@
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>
                     <CheckBox IsChecked="{Binding Selected}" Margin="0,3">
-                      <TextBlock FontSize="13"><Run Text="{Binding Name, Mode=OneWay}"/><Run Text="   "/><Run Text="{Binding Detail, Mode=OneWay}" Foreground="#85858C"/></TextBlock>
+                      <TextBlock FontSize="14"><Run Text="{Binding Name, Mode=OneWay}"/><Run Text="   "/><Run Text="{Binding Detail, Mode=OneWay}" Foreground="#85858C"/></TextBlock>
                     </CheckBox>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
@@ -517,7 +529,7 @@
           </StackPanel>
         </Border>
         <DockPanel Grid.Row="5" Grid.ColumnSpan="2" Margin="20,0,12,0">
-          <Button x:Name="Reset" DockPanel.Dock="Right" Content="Reset all" Padding="10,4" FontSize="13" Background="Transparent"
+          <Button x:Name="Reset" DockPanel.Dock="Right" Content="Reset all" Padding="10,4" FontSize="14" Background="Transparent"
                   Foreground="{StaticResource Soft}" VerticalAlignment="Center"/>
           <TextBlock x:Name="Note" Style="{StaticResource Detail}" VerticalAlignment="Center" Margin="0,0,12,0"/>
         </DockPanel>
@@ -525,10 +537,10 @@
 
       <Border Grid.Row="1" Grid.ColumnSpan="2" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
       <DockPanel Grid.Row="1" Margin="18,0,14,0" VerticalAlignment="Center">
-        <Button x:Name="Refresh" DockPanel.Dock="Right" Content="Refresh" Padding="11,6" FontSize="13"/>
-        <Button x:Name="Delete" DockPanel.Dock="Right" Content="Delete" Padding="11,6" FontSize="13" Margin="4,0,6,0"
+        <Button x:Name="Refresh" DockPanel.Dock="Right" Content="Refresh" Padding="11,6" FontSize="14"/>
+        <Button x:Name="Delete" DockPanel.Dock="Right" Content="Delete" Padding="11,6" FontSize="14" Margin="4,0,6,0"
                 IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
-        <TextBlock x:Name="Count" Style="{StaticResource Detail}" FontSize="12" VerticalAlignment="Center"/>
+        <TextBlock x:Name="Count" Style="{StaticResource Detail}" FontSize="13.5" VerticalAlignment="Center"/>
       </DockPanel>
       <DockPanel Grid.Row="1" Grid.Column="1" Margin="20,0,16,0" VerticalAlignment="Center">
         <Button x:Name="PickFolder" DockPanel.Dock="Right" Content="Choose folder" Visibility="Collapsed"/>
@@ -539,12 +551,14 @@
         <Button x:Name="Upload" DockPanel.Dock="Right" Content="Upload" IsEnabled="False" Padding="16,9" Margin="12,0,9,0" VerticalAlignment="Center"/>
         <Grid>
           <StackPanel Visibility="{Binding Visibility, ElementName=Empty}">
-            <TextBlock x:Name="EmptyTitle" Text="Pick a scenario" FontSize="15" Height="26" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+            <TextBlock x:Name="EmptyTitle" Text="Pick a scenario" FontSize="17" Height="27" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                        ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             <TextBlock x:Name="EmptyText" Style="{StaticResource Detail}" Text="Choose one on the left, then change its targets."/>
           </StackPanel>
           <StackPanel Visibility="{Binding Visibility, ElementName=Editor}">
-            <TextBox x:Name="CopyName" MaxLength="100" Height="26" FontSize="15" Margin="-2,-2,0,2" AutomationProperties.Name="Name of your copy"/>
+            <!-- A long name takes a second line. The fixed line height leaves the status clear of the window edge. -->
+            <TextBox x:Name="CopyName" MaxLength="100" MinHeight="26" MaxHeight="41" TextWrapping="Wrap" TextBlock.LineHeight="19"
+                     TextBlock.LineStackingStrategy="BlockLineHeight" FontSize="16" Margin="-2,1,0,1" AutomationProperties.Name="Name of your copy"/>
             <TextBlock x:Name="Status" Style="{StaticResource Detail}" AutomationProperties.LiveSetting="Polite"/>
           </StackPanel>
         </Grid>
@@ -559,7 +573,7 @@
         </Border>
         <Border Style="{StaticResource CardBox}">
           <StackPanel>
-            <TextBlock x:Name="UploadHeading" Text="Upload to Steam" FontSize="16" FontWeight="SemiBold"/>
+            <TextBlock x:Name="UploadHeading" Text="Upload to Steam" FontSize="19" FontWeight="SemiBold"/>
             <TextBlock x:Name="UploadName" TextWrapping="Wrap" Margin="0,6,0,0"/>
             <StackPanel x:Name="UploadOptions">
               <TextBlock Text="Visibility" Style="{StaticResource Heading}" Margin="0,18,0,0"/>
@@ -594,11 +608,11 @@
         </Border>
         <Border Style="{StaticResource CardBox}">
           <StackPanel>
-            <TextBlock x:Name="DeleteQuestion" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock x:Name="DeleteQuestion" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
             <ItemsControl x:Name="DeleteNames" Margin="0,12,0,18">
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
-                  <TextBlock Text="{Binding}" ToolTip="{Binding}" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Soft}" Margin="0,2"/>
+                  <TextBlock Text="{Binding}" ToolTip="{Binding}" TextWrapping="Wrap" Foreground="{StaticResource Soft}" Margin="0,2"/>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
