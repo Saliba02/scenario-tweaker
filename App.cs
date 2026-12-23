@@ -210,6 +210,7 @@ namespace ScenarioTweaker
         async void LoadList()
         {
             if (library == null) { AskForFolder(); return; }
+            UpdateFolderButtons();
             int mine = ++loadNumber;
             Get<TextBlock>("Count").Text = "Reading your scenarios...";
             var items = await Task.Run(() => library.List());
@@ -401,12 +402,18 @@ namespace ScenarioTweaker
             Update();
         }
 
+        void UpdateFolderButtons()
+        {
+            bool needsFolder = library == null && current == null;
+            Get<Button>("PickFolder").Visibility = needsFolder ? Visibility.Visible : Visibility.Collapsed;
+            create.Visibility = needsFolder ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         void Message(string title, string text)
         {
             Get<TextBlock>("EmptyTitle").Text = title;
             Get<TextBlock>("EmptyText").Text = text;
-            Get<Button>("PickFolder").Visibility = library == null ? Visibility.Visible : Visibility.Collapsed;
-            create.Visibility = library == null ? Visibility.Collapsed : Visibility.Visible;
+            UpdateFolderButtons();
             create.Content = "Create copy";
             create.IsEnabled = upload.IsEnabled = false;
         }
@@ -482,6 +489,7 @@ namespace ScenarioTweaker
             Get<Border>("TargetsPanel").Visibility = current.Targets.Count > 1 || current.Targets.Any(t => !t.Selected) ? Visibility.Visible : Visibility.Collapsed;
             Get<Grid>("Empty").Visibility = Visibility.Collapsed;
             Get<Grid>("Editor").Visibility = Visibility.Visible;
+            UpdateFolderButtons();
             Update();
             motion.Settle(Get<Grid>("Editor"));
         }
@@ -828,13 +836,19 @@ namespace ScenarioTweaker
 
         void ConfigureStages()
         {
-            if (current == null || areaBefore.ActualWidth == 0 || areaAfter.ActualWidth == 0) return;
             double w = Math.Min(areaBefore.ActualWidth, areaAfter.ActualWidth);
-            double room = Math.Max(0, Math.Min((w - 120) / 2, w / 2 - 28 * Math.Max(1, sizeShown) - 8));
+            double h = Math.Min(areaBefore.ActualHeight, areaAfter.ActualHeight);
+            if (current == null || w == 0 || h == 0) return;
+
+            // Fit the larger target once so both previews and rulers use the same scale.
+            double larger = Math.Max(1, sizeShown);
+            double available = Math.Min(w - 16, (h - 32) / aspect);
+            double diameter = Math.Min(56, available / larger);
+            double room = Math.Max(0, Math.Min((w - 120) / 2, (w - diameter * larger - 16) / 2));
             double dpi = VisualTreeHelper.GetDpi(Window).DpiScaleX;
             bool solid = Get<RadioButton>("Solid").IsChecked == true;
-            before.Configure(56, aspect, room, ballsMove, solid, dpi);
-            after.Configure(56 * sizeShown, aspect, room, ballsMove, solid, dpi);
+            before.Configure(diameter, aspect, room, ballsMove, solid, dpi);
+            after.Configure(diameter * sizeShown, aspect, room, ballsMove, solid, dpi);
             PlaceBalls();
         }
 

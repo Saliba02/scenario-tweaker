@@ -31,7 +31,7 @@ $bin = Join-Path $tmp 'mock-bin'
 try {
 $null = New-Item -ItemType Directory -Force $lib.ScenarioFolder, $lib.WorkshopFolder, $bin
 # Real scenario sections in an isolated library, independent of anyone's subscriptions.
-function Add-PracticeScenario($title, $folder = $lib.WorkshopFolder, $speed = '1500.0', $time = '60.0', $invincible = 'false', $targets = 1, $shape = 'Spheroid', $height = '46.0') {
+function Add-PracticeScenario($title, $folder = $lib.WorkshopFolder, $speed = '1500.0', $time = '60.0', $invincible = 'false', $targets = 1, $shape = 'Spheroid', $height = '46.0', $radius = '23.0') {
     $scenario = @"
 Name=$title
 AuthorsTag=Player
@@ -58,7 +58,7 @@ CharacterProfile=Target $i
 Name=Target $i
 MainBBType=$shape
 MainBBHeight=$height
-MainBBRadius=23.0
+MainBBRadius=$radius
 MaxSpeed=$speed
 MaxHealth=50.0
 HealthRegenPerSec=0.0
@@ -69,6 +69,7 @@ HealthRegenPerSec=0.0
 Add-PracticeScenario 'Smoothsphere'
 Add-PracticeScenario 'WhisphereRawControl 80' -targets 4
 Add-PracticeScenario 'Tall capsule' -shape 'Capsule' -height '92.0'
+Add-PracticeScenario 'DeceptiveStrafes' -targets 4 -shape 'Capsule' -height '190.0' -radius '22.0'
 Add-PracticeScenario '1wall6targets TE' -speed '0.0'
 Add-PracticeScenario 'tamTargetSwitch Smooth Easy' -time '45.599998'
 Add-PracticeScenario 'Whisphere' -invincible 'true'
@@ -389,10 +390,56 @@ $w.FindName('SizeBox').Text = '1000'; Wait-Ui 100
 $big = $w.FindName('BallAfter')
 Assert-That ($big.Height -eq 2 * $big.Width -and $big.RenderTransform.Y -gt 0 -and
     $big.RenderTransform.Y + $big.Height -lt $w.FindName('After').ActualHeight - 8 -and (Tracks-Ball 'After')) 'oversized capsule stays above its ruler at minimum window height'
+
+function Open-Local($n) { $w.FindName("Search").Text = $n; Wait-Ui 200; $list.SelectedItem = @($list.Items | Where-Object Name -eq $n)[0]; Wait-Ui 300 }
+
+# Pause both targets at the far end of their travel to check the shapes and ruler clips at the edge.
+In-Front $false
+foreach ($side in 'Before','After') {
+    $view.GetType().GetField("phase$side", 'Instance,NonPublic').SetValue($view, [Math]::PI / 2)
+}
+function Assert-PreviewScale($percent, $aspect) {
+    $w.UpdateLayout()
+    $label = "$($w.FindName('Title').Text) at $percent% and $($w.ActualHeight) px"
+    $travel = @{}
+    foreach ($side in 'Before','After') {
+        $stage = $w.FindName($side)
+        $ball = $w.FindName("Ball$side")
+        $pos = $ball.RenderTransform
+        $travel[$side] = $pos.X + $ball.ActualWidth / 2 - $stage.ActualWidth / 2
+        Assert-That ($ball.IsVisible -and $ball.ActualWidth -ge 3 -and $pos.X -ge 0 -and $pos.X + $ball.ActualWidth -le $stage.ActualWidth -and
+            $pos.Y -ge 0 -and $pos.Y + $ball.ActualHeight -le $stage.ActualHeight - 8 -and
+            [Math]::Abs($ball.ActualHeight / $ball.ActualWidth - $aspect) -lt 0.001 -and (Tracks-Ball $side)) "$label fits $side above its ruler"
+    }
+    $before = $w.FindName('BallBefore')
+    $after = $w.FindName('BallAfter')
+    $width = $after.ActualWidth / $before.ActualWidth
+    $height = $after.ActualHeight / $before.ActualHeight
+    $ruler = (Lit-Ticks 'After').Clip.Rect.Width / (Lit-Ticks 'Before').Clip.Rect.Width
+    $ratio = $percent / 100
+    Assert-That ([Math]::Abs($travel.Before - $travel.After) -lt 0.001 -and ($percent -eq 1000 -or $travel.Before -gt 0)) "$label shares travel ($($travel.Before), $($travel.After))"
+    Assert-That ([Math]::Abs($width - $ratio) -lt 0.001 -and [Math]::Abs($height - $ratio) -lt 0.001 -and
+        [Math]::Abs($ruler - $ratio) -lt 0.001) "$label scales width ($width), height ($height) and ruler ($ruler)"
+}
+foreach ($scenario in 'DeceptiveStrafes','WhisphereRawControl 80') {
+    Open-Local $scenario
+    Assert-That ($w.ActualHeight -eq 760 -and $w.FindName('TargetsPanel').IsVisible -and $w.FindName('Title').Text -eq $scenario) "$scenario at minimum height with targets open"
+    $aspect = if ($scenario -eq 'DeceptiveStrafes') { 190 / 44 } else { 1 }
+    foreach ($percent in 50,150,200,300) {
+        $w.FindName('SizeBox').Text = "$percent"
+        Assert-PreviewScale $percent $aspect
+    }
+}
+$w.Height = 1200; Wait-Ui 200
+Assert-PreviewScale 300 1
+Assert-That ($w.FindName('BallBefore').ActualWidth -eq 56) 'resizing restores the 56 px base diameter when both spheres fit'
+$w.FindName('SizeBox').Text = '1000'
+Assert-PreviewScale 1000 1
+$w.Height = 760; Wait-Ui 200
+Assert-PreviewScale 1000 1
 $animations.SetValue($null, $windowsAnimations)
 # HP and regen: tick values, get one copy per combination.
 Press ($w.FindName("Reset")); $w.Width = 1120; $w.Height = 860
-function Open-Local($n) { $w.FindName("Search").Text = $n; Wait-Ui 200; $list.SelectedItem = @($list.Items | Where-Object Name -eq $n)[0]; Wait-Ui 300 }
 function Tick($row, $text) { $c = @($w.FindName($row).Children | Where-Object Content -eq $text)[0]; $c.IsChecked = -not $c.IsChecked; Press $c; Wait-Ui 100 }
 $name.Text = ""; Open-Local "tamTargetSwitch Smooth Easy"
 Tick "HealthChips" "200"; Assert-That ($name.Text -eq "tamTargetSwitch Smooth Easy 200% HP") "one tick: $($name.Text)"
@@ -682,10 +729,30 @@ $ended = $pending.Wait(5000)
 Assert-That ($progress -contains 'Uploading... 25%' -and $running -eq 1 -and $ended -and $pending.Result.Problem -ceq 'Steam stopped before it finished.' -and
     $pending.Result.ItemId -eq [TestWorkshop]::Item -and !(Count-Workers)) 'closing the window ends the running Steam worker at once and keeps its item ID'
 Assert-That ($queued.Wait(5000) -and $queued.Result.Problem -eq 'Scenario Tweaker is closing.' -and $queuedProgress.IsEmpty -and !(Count-Workers)) 'a queued request never starts after the window closes'
-$w2 = [ScenarioTweaker.MainView]::new($null).Window; $w = $w2; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.ShowActivated = $false; $w.Show(); Wait-Ui 400
+$missing = [ScenarioTweaker.MainView]::new($null, $null, $steam.Uploader(), $steam.Opener(), $online.Search, $online.Fetch)
+$w = $missing.Window; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.ShowActivated = $false; $w.Show(); Wait-Ui 400
 Assert-That ($w.FindName('PickFolder').IsVisible -and !$w.FindName('Create').IsVisible -and $w.FindName('Upload').IsVisible -and
     !$w.FindName('Upload').IsEnabled -and $w.FindName('RelicDagger').IsVisible) 'missing library replaces Create with Choose folder'
-Save-Shot '7-notfound'; $w.Close()
+Save-Shot '7-notfound'
+$w.FindName('Online').IsChecked = $true
+$list = $w.FindName('Scenarios')
+Wait-For { $list.Items.Count -gt 0 } 5
+$folder = $w.FindName('PickFolder'); $create = $w.FindName('Create')
+Assert-That ($folder.IsVisible -and !$create.IsVisible -and $list.Items.Count -gt 0) 'Online still offers Choose folder when the library is missing'
+# Supply the picked practice folder without showing the native folder dialog.
+$missing.GetType().GetField('library', 'Instance,NonPublic').SetValue($missing, $lib)
+$missing.GetType().GetMethod('LoadList', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($missing, $null)
+Assert-That ($folder.Visibility -eq 'Collapsed' -and $create.Visibility -eq 'Visible') 'choosing a folder on Online restores Create immediately'
+$all = $missing.GetType().GetField('all', 'Instance,NonPublic')
+Wait-For { $all.GetValue($missing).Count -gt 0 } 5
+$list.SelectedItem = @($list.Items | Where-Object Name -eq 'Smoothsphere')[0]
+$w.FindName('SizeBox').Text = '125'
+foreach ($tab in 'Online','Local') {
+    $w.FindName($tab).IsChecked = $true
+    Assert-That ($w.FindName('Editor').IsVisible -and $w.FindName('Title').Text -eq 'Smoothsphere' -and
+        $folder.Visibility -eq 'Collapsed' -and $create.Visibility -eq 'Visible' -and $create.IsEnabled) "the opened scenario keeps Create available on $tab"
+}
+$w.Close()
 }
 finally {
     if ($w -and $w.IsVisible) { $w.Close() }
