@@ -210,9 +210,10 @@ namespace ScenarioTweaker
         async void LoadList()
         {
             if (library == null) { AskForFolder(); return; }
-            UpdateFolderButtons();
+            if (IsOnline && current == null) Message("Pick a scenario", "Choose one on the left, then change its targets.");
+            else UpdateFolderButtons();
             int mine = ++loadNumber;
-            Get<TextBlock>("Count").Text = "Reading your scenarios...";
+            if (!IsOnline) Get<TextBlock>("Count").Text = "Reading your scenarios...";
             var items = await Task.Run(() => library.List());
             if (mine != loadNumber) return;
             all = items;

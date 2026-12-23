@@ -186,8 +186,8 @@ namespace ScenarioTweaker
             center = area.ActualWidth / 2;
             room = travel;
             moving = movesEnabled;
-            double w = Math.Max(3, diameter);
-            double h = Math.Max(3, diameter * aspect);
+            double w = Math.Max(0.01, diameter);
+            double h = Math.Max(0.01, diameter * aspect);
             bool redraw = w != width || h != height || scale != dpi || solid != useSolid;
             width = w; height = h; dpi = scale; solid = useSolid;
             for (int i = 0; i < layers.Length; i++)

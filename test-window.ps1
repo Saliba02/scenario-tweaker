@@ -69,6 +69,7 @@ HealthRegenPerSec=0.0
 Add-PracticeScenario 'Smoothsphere'
 Add-PracticeScenario 'WhisphereRawControl 80' -targets 4
 Add-PracticeScenario 'Tall capsule' -shape 'Capsule' -height '92.0'
+Add-PracticeScenario 'Centering I 180' -shape 'Capsule' -height '320.0' -radius '10.0'
 Add-PracticeScenario 'DeceptiveStrafes' -targets 4 -shape 'Capsule' -height '190.0' -radius '22.0'
 Add-PracticeScenario '1wall6targets TE' -speed '0.0'
 Add-PracticeScenario 'tamTargetSwitch Smooth Easy' -time '45.599998'
@@ -398,7 +399,7 @@ In-Front $false
 foreach ($side in 'Before','After') {
     $view.GetType().GetField("phase$side", 'Instance,NonPublic').SetValue($view, [Math]::PI / 2)
 }
-function Assert-PreviewScale($percent, $aspect) {
+function Assert-PreviewScale($percent, $aspect, $minWidth = 3) {
     $w.UpdateLayout()
     $label = "$($w.FindName('Title').Text) at $percent% and $($w.ActualHeight) px"
     $travel = @{}
@@ -407,7 +408,7 @@ function Assert-PreviewScale($percent, $aspect) {
         $ball = $w.FindName("Ball$side")
         $pos = $ball.RenderTransform
         $travel[$side] = $pos.X + $ball.ActualWidth / 2 - $stage.ActualWidth / 2
-        Assert-That ($ball.IsVisible -and $ball.ActualWidth -ge 3 -and $pos.X -ge 0 -and $pos.X + $ball.ActualWidth -le $stage.ActualWidth -and
+        Assert-That ($ball.IsVisible -and $ball.ActualWidth -ge $minWidth -and $pos.X -ge 0 -and $pos.X + $ball.ActualWidth -le $stage.ActualWidth -and
             $pos.Y -ge 0 -and $pos.Y + $ball.ActualHeight -le $stage.ActualHeight - 8 -and
             [Math]::Abs($ball.ActualHeight / $ball.ActualWidth - $aspect) -lt 0.001 -and (Tracks-Ball $side)) "$label fits $side above its ruler"
     }
@@ -417,9 +418,15 @@ function Assert-PreviewScale($percent, $aspect) {
     $height = $after.ActualHeight / $before.ActualHeight
     $ruler = (Lit-Ticks 'After').Clip.Rect.Width / (Lit-Ticks 'Before').Clip.Rect.Width
     $ratio = $percent / 100
-    Assert-That ([Math]::Abs($travel.Before - $travel.After) -lt 0.001 -and ($percent -eq 1000 -or $travel.Before -gt 0)) "$label shares travel ($($travel.Before), $($travel.After))"
-    Assert-That ([Math]::Abs($width - $ratio) -lt 0.001 -and [Math]::Abs($height - $ratio) -lt 0.001 -and
-        [Math]::Abs($ruler - $ratio) -lt 0.001) "$label scales width ($width), height ($height) and ruler ($ruler)"
+    Assert-That ([Math]::Abs($travel.Before - $travel.After) -lt 0.001 -and ($travel.Before -gt 0 -or ($percent -eq 1000 -and $aspect -eq 1))) "$label shares travel ($($travel.Before), $($travel.After))"
+    Assert-That ([Math]::Abs($width - $ratio) -lt 1e-9 -and [Math]::Abs($height - $ratio) -lt 1e-9 -and
+        [Math]::Abs($ruler - $ratio) -lt 1e-9) "$label scales width ($width), height ($height) and ruler ($ruler)"
+}
+Open-Local 'Centering I 180'
+Assert-That ($w.ActualHeight -eq 760 -and $w.FindName('Title').Text -eq 'Centering I 180') '16:1 capsule at minimum window height'
+foreach ($percent in 1,10,150,1000) {
+    $w.FindName('SizeBox').Text = "$percent"
+    Assert-PreviewScale $percent 16 -minWidth 0.01
 }
 foreach ($scenario in 'DeceptiveStrafes','WhisphereRawControl 80') {
     Open-Local $scenario
@@ -745,6 +752,9 @@ $missing.GetType().GetMethod('LoadList', [Reflection.BindingFlags]'Instance,NonP
 Assert-That ($folder.Visibility -eq 'Collapsed' -and $create.Visibility -eq 'Visible') 'choosing a folder on Online restores Create immediately'
 $all = $missing.GetType().GetField('all', 'Instance,NonPublic')
 Wait-For { $all.GetValue($missing).Count -gt 0 } 5
+Assert-That ($w.FindName('EmptyTitle').Text -eq 'Pick a scenario' -and
+    $w.FindName('EmptyText').Text -eq 'Choose one on the left, then change its targets.') 'choosing a folder on Online clears the missing folder message'
+Assert-That ($w.FindName('Count').Text -eq 'Showing 50 of 126') 'choosing a folder keeps the Online result count'
 $list.SelectedItem = @($list.Items | Where-Object Name -eq 'Smoothsphere')[0]
 $w.FindName('SizeBox').Text = '125'
 foreach ($tab in 'Online','Local') {
