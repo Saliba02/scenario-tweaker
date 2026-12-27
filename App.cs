@@ -60,7 +60,7 @@ namespace ScenarioTweaker
             other.TextChanged += (s, e) => changed();
         }
 
-        public bool Enabled { set { panel.IsEnabled = other.IsEnabled = value; panel.Opacity = value ? 1 : 0.3; } get { return panel.IsEnabled; } }
+        public bool Enabled { set { panel.IsEnabled = other.IsEnabled = value; } get { return panel.IsEnabled; } }
 
         public bool Wrong { get { double v; return Enabled && other.Text.Trim().Length > 0 && !Typed(out v); } }
 
@@ -99,6 +99,7 @@ namespace ScenarioTweaker
         int foundTotal, searchNumber, openNumber, loadNumber;
         const int MostCopies = 60;
         ChipRow health, regen;
+        readonly ToggleButton neverMiss;
         bool nameIsMine, busy;
         double phaseBefore, phaseAfter, speedShown = 1;
         bool running, ballsMove;
@@ -183,8 +184,13 @@ namespace ScenarioTweaker
             Connect(speedSlider, speedBox);
             health = new ChipRow(Get<Panel>("HealthChips"), Get<TextBox>("HealthOther"), 1, 10000, Update, 20, 50, 80, 90, 110, 130, 150, 200, 300);
             regen = new ChipRow(Get<Panel>("RegenChips"), Get<TextBox>("RegenOther"), 0, 100000, Update, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100);
+            neverMiss = Get<ToggleButton>("NeverMiss");
+            neverMiss.Click += (s, e) => Update();
             copyName.TextChanged += (s, e) => { if (!busy) { nameIsMine = copyName.Text.Trim().Length > 0; Update(); } };
-            Get<Button>("Reset").Click += (s, e) => { SetPercent(sizeBox, 100); SetPercent(speedBox, 100); health.Clear(); regen.Clear(); Update(); };
+            Get<Button>("Reset").Click += (s, e) => {
+                neverMiss.IsChecked = false;
+                SetPercent(sizeBox, 100); SetPercent(speedBox, 100); health.Clear(); regen.Clear(); Update();
+            };
             Get<Button>("Refresh").Click += (s, e) => { if (IsOnline) SearchOnline(found.Count > 0); else LoadList(); };
             Get<Button>("PickFolder").Click += (s, e) => PickFolder();
             Get<ItemsControl>("TargetsList").AddHandler(CheckBox.ClickEvent, new RoutedEventHandler((s, e) => Update()));
@@ -527,7 +533,7 @@ namespace ScenarioTweaker
             if (b == null || health.Wrong || regen.Wrong) return null;
             var all = from h in OrKeep(health.Values().Select(v => v / 100), 1)
                       from r in OrKeep(regen.Values().Select(v => v / 100), -1)
-                      select new Change { Size = b.Size, Speed = b.Speed, Health = h, Regen = r };
+                      select new Change { Size = b.Size, Speed = b.Speed, NeverMiss = b.NeverMiss, Health = h, Regen = r };
             return all.Where(c => !c.IsNothing).ToList();
         }
 
@@ -540,17 +546,31 @@ namespace ScenarioTweaker
             return changes.Select(c => new Plan { Change = c, Name = changes.Count == 1 ? name : (name + Scenario.Ending(c)).Trim() }).ToList();
         }
 
-        // The size and speed being asked for, shared by every copy.
+        // Settings shared by every copy.
         Change Wanted()
         {
             double size, speed;
             if (!Percent(sizeBox, out size) || !Percent(speedBox, out speed)) return null;
-            return new Change { Size = size / 100, Speed = Picked().Any(t => t.Speed > 0) ? speed / 100 : 1 };
+            return new Change { Size = size / 100, Speed = Picked().Any(t => t.Speed > 0) ? speed / 100 : 1,
+                NeverMiss = current.CanNeverMiss && neverMiss.IsChecked == true };
+        }
+
+        void UpdateNeverMiss()
+        {
+            neverMiss.IsEnabled = current.CanNeverMiss;
+            bool active = current.CanNeverMiss && neverMiss.IsChecked == true;
+            var tag = Get<TextBlock>("NeverMissTag");
+            tag.Text = current.AlreadyNeverMiss ? "ALREADY ON" : !current.CanNeverMiss ? "STATIC ONLY" : active ? "ACTIVE" : "READY";
+            tag.Foreground = (Brush)Window.FindResource(!current.CanNeverMiss ? "Dim" : active ? "Ink" : "Soft");
+            Get<TextBlock>("NeverMissHint").Text = current.AlreadyNeverMiss ? "This scenario is already Never Miss." :
+                !current.CanNeverMiss ? "Static clicking scenarios only." :
+                "1 miss ends the run · Hitbox synced 1:1" + (active ? " · Original scoring kept" : "");
         }
 
         void Update()
         {
             if (current == null) return;
+            UpdateNeverMiss();
             List<Target> picked = Picked();
             bool moves = picked.Any(t => t.Speed > 0);
             speedSlider.IsEnabled = speedBox.IsEnabled = moves;
@@ -570,7 +590,8 @@ namespace ScenarioTweaker
             if (change != null && !nameIsMine)
             {
                 busy = true;
-                copyName.Text = current.SuggestName(several ? new Change { Size = change.Size, Speed = change.Speed } : change);
+                copyName.Text = current.SuggestName(several ? new Change {
+                    Size = change.Size, Speed = change.Speed, NeverMiss = change.NeverMiss } : change);
                 busy = false;
             }
             List<Plan> plans = changes == null ? new List<Plan>() : Plans(changes);
@@ -582,7 +603,8 @@ namespace ScenarioTweaker
             string problem =
                 change == null ? Wrong() :
                 picked.Count == 0 ? "Tick at least one target to change." :
-                change.IsNothing ? "Move a slider or tick a value to change something." :
+                change.IsNothing ? (current.CanNeverMiss ? "Move a slider, tick a value or turn on Never Miss." :
+                    "Move a slider or tick a value to change something.") :
                 changes.Count > MostCopies ? "That would make " + changes.Count + " copies. The most at once is " + MostCopies + ", so untick a few." :
                 fresh.Count == 0 && several ? "You already have all of these copies." :
                 library.NameProblem((fresh.FirstOrDefault() ?? plans[0]).Name, all);
@@ -833,6 +855,7 @@ namespace ScenarioTweaker
                 Size = (t.Radius * 2 * c.Size).ToString("0.#", CultureInfo.InvariantCulture),
                 Speed = (t.Speed * c.Speed).ToString("0.#", CultureInfo.InvariantCulture),
                 Kill = kill,
+                Miss = c.NeverMiss ? "Ends run" : null,
                 Heals = current.CanKill && heal > 0 ? (heal * 100).ToString("0.#", CultureInfo.InvariantCulture) + "% a second" : null
             };
         }

@@ -65,6 +65,13 @@ namespace ScenarioTweaker
             var labels = new List<string>();
             while (true)
             {
+                Match miss = Regex.Match(name, @" +Never Miss$");
+                if (miss.Index > 0)
+                {
+                    labels.Insert(0, "NEVER MISS");
+                    name = name.Substring(0, miss.Index);
+                    continue;
+                }
                 Match token = Regex.Match(name, @" +([0-9]+(?:\.[0-9]+)?)% (Bigger|Smaller|Faster|Slower|HP|Regen)$");
                 double n;
                 if (!token.Success || token.Index == 0 ||

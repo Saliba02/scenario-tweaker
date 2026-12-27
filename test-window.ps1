@@ -63,7 +63,7 @@ $bin = Join-Path $tmp 'mock-bin'
 try {
 $null = New-Item -ItemType Directory -Force $lib.ScenarioFolder, $lib.WorkshopFolder, $bin
 # Real scenario sections in an isolated library, independent of anyone's subscriptions.
-function Add-PracticeScenario($title, $folder = $lib.WorkshopFolder, $speed = '1500.0', $time = '60.0', $invincible = 'false', $targets = 1, $shape = 'Spheroid', $height = '46.0', $radius = '23.0') {
+function Add-PracticeScenario($title, $folder = $lib.WorkshopFolder, $speed = '1500.0', $time = '60.0', $invincible = 'false', $targets = 1, $shape = 'Spheroid', $height = '46.0', $radius = '23.0', $category = 'FullyAuto') {
     $scenario = @"
 Name=$title
 AuthorsTag=Player
@@ -79,7 +79,7 @@ WeaponProfileNames=Rifle
 Name=Rifle
 DamagePerShot=10
 TimeBetweenShots=0.1
-Category=FullyAuto
+Category=$category
 "@
     for ($i = 1; $i -le $targets; $i++) {
         $scenario += @"
@@ -106,7 +106,9 @@ Add-PracticeScenario 'DeceptiveStrafes' -targets 4 -shape 'Capsule' -height '190
 Add-PracticeScenario '1wall6targets TE' -speed '0.0'
 Add-PracticeScenario 'tamTargetSwitch Smooth Easy' -time '45.599998'
 Add-PracticeScenario 'Whisphere' -invincible 'true'
-Add-PracticeScenario '1w3ts reload' -speed '0.0' -targets 3
+Add-PracticeScenario '1w3ts reload' -speed '0.0' -targets 3 -category SemiAuto
+$staticName = 'VT 1w3ts Intermediate S5'
+Add-PracticeScenario $staticName -speed '0.0' -category SemiAuto
 Add-PracticeScenario 'Local original' -folder $lib.ScenarioFolder
 $longName = 'Wide strafes and smooth tracking advanced practice 30% Bigger 10% Slower 200% HP 100% Regen'
 Add-PracticeScenario $longName
@@ -239,7 +241,8 @@ foreach ($key in 'BeforeInfo','AfterInfo') {
     $presenter = [Windows.Media.VisualTreeHelper]::GetChild($w.FindName($key), 0)
     $facts = [Windows.Media.VisualTreeHelper]::GetChild($presenter, 0)
     $families = $facts.Children | ForEach-Object { $_.FontFamily.Source }
-    Assert-That (($families -join '|') -eq (@($w.FontFamily.Source, $mono) * 4 -join '|')) "$key uses Grenze Gotisch labels and monospace values"
+    Assert-That (($families -join '|') -eq (@($w.FontFamily.Source, $mono) * 5 -join '|')) "$key uses Grenze Gotisch labels and monospace values"
+    Assert-That ($facts.FindName('missLabel').Visibility -eq 'Collapsed' -and $facts.FindName('missValue').Visibility -eq 'Collapsed') "$key hides the miss label and value without Never Miss"
 }
 foreach ($key in 'HealthChips','RegenChips') {
     $chips = $w.FindName($key)
@@ -829,6 +832,119 @@ Assert-That (![IO.File]::Exists($quick) -and [IO.File]::Exists($replacement.Path
     $editor.IsVisible -and $upload.ToolTip -ceq $replacement.Name -and $name.Text -ceq 'Shortcut copy' -and $list.Items.Count -eq 3) 'shortcut cleanup keeps the source and its draft and clears the obsolete shortcut'
 Press $back
 Assert-That ($create.IsEnabled) 'the editor can save that name again after cleanup'
+
+# Exercise the same toggle, preview and save path as a real click, with only practice files.
+$local.IsChecked = $true; $filter.IsChecked = $false
+Press ($w.FindName('Reset'))
+$w.Width = 1120; $w.Height = 820
+$animations.SetValue($null, [Func[bool]]{ $true })
+In-Front $true
+Open-Local $staticName
+$miss = $w.FindName('NeverMiss'); $tag = $w.FindName('NeverMissTag'); $hint = $w.FindName('NeverMissHint')
+$afterInfo = $w.FindName('AfterInfo'); $beforeInfo = $w.FindName('BeforeInfo')
+$ready = "1 miss ends the run $([char]183) Hitbox synced 1:1"
+function Toggle-NeverMiss { $miss.IsChecked = !$miss.IsChecked; Press $miss; Wait-Ui 450 }
+function Assert-NeverMissLayout($width, $height) {
+    $w.UpdateLayout()
+    $strip = $miss.Parent.Parent
+    $fits = $w.ActualWidth -eq $width -and $w.ActualHeight -eq $height -and $strip.ActualHeight -eq 44
+    $right = 0
+    foreach ($control in $miss, $hint, $tag) {
+        $p = $control.TranslatePoint([Windows.Point]::new(0,0), $strip)
+        $fits = $fits -and $control.IsVisible -and $p.X -ge $right -and $p.Y -ge 0 -and
+            $p.Y + $control.ActualHeight -le 43 -and $control.ActualHeight -ge $control.DesiredSize.Height
+        $right = $p.X + $control.ActualWidth
+    }
+    $probe = [Windows.Controls.TextBlock]::new()
+    $probe.Text = $hint.Text; $probe.FontFamily = $hint.FontFamily; $probe.FontSize = $hint.FontSize
+    $probe.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+    Assert-That ($fits -and $right -le $strip.ActualWidth - 20 -and $probe.DesiredSize.Width -le $hint.ActualWidth -and
+        $editor.RowDefinitions[4].Offset + 44 -eq $editor.RowDefinitions[5].Offset -and
+        $editor.RowDefinitions[6].Offset + 40 -eq $editor.ActualHeight) "$width x $height fits toggle, full hint, tag, targets and Reset"
+    foreach ($side in 'Before','After') {
+        $ball = $w.FindName("Ball$side")
+        $stage = $w.FindName($side)
+        Assert-That ($ball.IsVisible -and $ball.ActualWidth -gt 0 -and $ball.RenderTransform.Y -ge 0 -and
+            $ball.RenderTransform.Y + $ball.ActualHeight -le $stage.ActualHeight - 8 -and (Tracks-Ball $side) -and
+            $w.FindName($side + 'Info').ActualHeight -eq 63) "$width x $height fits $side target, ruler and three lines of facts"
+    }
+    $presenter = [Windows.Media.VisualTreeHelper]::GetChild($afterInfo, 0)
+    $facts = [Windows.Media.VisualTreeHelper]::GetChild($presenter, 0)
+    $label = $facts.FindName('missLabel'); $value = $facts.FindName('missValue')
+    Assert-That ($label.IsVisible -and $value.IsVisible -and $value.Text -ceq 'Ends run' -and
+        $label.TranslatePoint([Windows.Point]::new(0,0), $facts).Y -eq 21 -and
+        $value.TranslatePoint([Windows.Point]::new(0,0), $facts).X + $value.ActualWidth -le $afterInfo.ActualWidth) "$width x $height fits Miss on the second line"
+    if ($w.FindName('TargetsPanel').IsVisible) {
+        $scroll = $w.FindName('TargetsList').Parent
+        Assert-That ($scroll.ExtentHeight -le $scroll.ViewportHeight -and $facts.FindName('healLabel').IsVisible -and
+            $label.TranslatePoint([Windows.Point]::new(0,0), $facts.FindName('healLabel')).X -eq 0) 'all three targets fit and Miss aligns with Heals'
+    }
+}
+Assert-That ($miss.IsEnabled -and !$miss.IsChecked -and $tag.Text -ceq 'READY' -and $tag.Foreground.Color.ToString() -eq '#FF929299' -and
+    $hint.Text -ceq $ready -and !$create.IsEnabled -and $status.Text.Contains('Never Miss') -and !$afterInfo.Content.Miss) 'static clicking starts ready with no pending edit'
+Assert-That ($miss.FontFamily -eq $w.FontFamily -and $miss.FontWeight -eq 'Medium' -and $miss.FontSize -eq 14.5 -and
+    [Windows.Automation.AutomationProperties]::GetName($miss) -ceq 'Never Miss' -and
+    (Part $miss 'rim').Padding -eq [Windows.Thickness]::new(14,4,14,4) -and
+    (Part $hp 'rim').Padding -eq [Windows.Thickness]::new(0,3,0,3) -and (Part $rg 'rim').Padding -eq (Part $hp 'rim').Padding -and
+    $hp.FontFamily.Source -eq 'Cascadia Mono, Consolas' -and $rg.FontFamily -eq $hp.FontFamily -and $tag.FontFamily -eq $hp.FontFamily) 'display toggle and monospace chips keep separate padding and type'
+Toggle-NeverMiss
+$copyTitle = "$staticName Never Miss"
+Assert-That ($miss.IsChecked -and $tag.Text -ceq 'ACTIVE' -and $tag.Foreground.Color.ToString() -eq '#FFF2F2F3' -and
+    $hint.Text -ceq "$ready $([char]183) Original scoring kept" -and $name.Text -ceq $copyTitle -and $create.IsEnabled -and
+    !$beforeInfo.Content.Miss -and $afterInfo.Content.Miss -ceq 'Ends run') 'Never Miss alone enables Create and changes only the copy facts'
+$light = Look-Of $miss; $x = $light.Drift.X; Wait-Ui 250
+Assert-That ($light.Wash -eq 0.8 -and $light.Halo -eq 1 -and $light.Rim -eq [Windows.Media.Colors]::White -and $light.Band -eq 0.8 -and
+    $light.Light.HasAnimatedProperties -and $light.Drift.HasAnimatedProperties -and $light.Drift.X -ne $x) 'Never Miss has the active B+ Shimmer Fill'
+Assert-NeverMissLayout 1120 820
+Save-Shot '30-nevermiss-static-on'
+Press $create
+$created = [ScenarioTweaker.Scenario]::Load((Join-Path $lib.ScenarioFolder "$copyTitle.sce"))
+Assert-That ($created.AlreadyNeverMiss -and $created.MadeByTweaker -and $created.Targets[0].Health -eq 50) 'Never Miss alone saves a recognized local copy'
+Tick HealthChips 20; Tick HealthChips 150
+Assert-That ($create.IsEnabled -and $create.Content -ceq 'Create 2 copies' -and $name.Text -ceq $copyTitle -and
+    $afterInfo.Content.Miss -ceq 'Ends run') 'the batch base name keeps Never Miss ahead of HP'
+Press $create
+foreach ($percent in 20,150) {
+    $variant = [ScenarioTweaker.Scenario]::Load((Join-Path $lib.ScenarioFolder "$copyTitle $percent% HP.sce"))
+    Assert-That ($variant.AlreadyNeverMiss -and $variant.Targets[0].Health -eq 50 * $percent / 100) "$percent% HP copy has Never Miss"
+}
+Tick HealthChips 20; Tick HealthChips 150
+Open-Local 'Smoothsphere'
+Assert-That (!$miss.IsEnabled -and $miss.Opacity -eq 0.3 -and $tag.Text -ceq 'STATIC ONLY' -and $tag.Foreground.Color.ToString() -eq '#FF6A6A72' -and
+    $hint.Text -ceq 'Static clicking scenarios only.' -and !$afterInfo.Content.Miss -and !$create.IsEnabled -and $name.Text -ceq 'Smoothsphere' -and
+    !(Look-Of $miss).Light.HasAnimatedProperties) 'switching from active to moving disables and ignores Never Miss'
+Save-Shot '31-nevermiss-moving-off'
+$w.FindName('SizeBox').Text = '85'
+Press $create
+$moving = [ScenarioTweaker.Scenario]::Load((Join-Path $lib.ScenarioFolder 'Smoothsphere 15% Smaller.sce'))
+Assert-That (!$moving.AlreadyNeverMiss -and $moving.HoldToFire) 'a moving copy retains its weapon and has no Never Miss edits'
+Press ($w.FindName('Reset'))
+Open-Local $copyTitle
+Assert-That (!$miss.IsEnabled -and $tag.Text -ceq 'ALREADY ON' -and $tag.Foreground.Color.ToString() -eq '#FF6A6A72' -and
+    $hint.Text -ceq 'This scenario is already Never Miss.' -and !$afterInfo.Content.Miss -and !$create.IsEnabled) 'existing Never Miss cannot be applied twice'
+$w.Width = 1100; $w.Height = 760
+Open-Local '1w3ts reload'
+Toggle-NeverMiss
+Tick RegenChips 50
+Assert-That ($w.FindName('TargetsPanel').IsVisible -and $afterInfo.Content.Miss -ceq 'Ends run' -and $afterInfo.Content.Heals -ceq '50% a second') 'Miss and Heals appear together with the target panel open'
+Assert-NeverMissLayout 1100 760
+Save-Shot '32-nevermiss-minsize'
+$items = $w.FindName('TargetsList')
+foreach ($i in 0..($items.Items.Count - 1)) {
+    $presenter = $items.ItemContainerGenerator.ContainerFromIndex($i)
+    $check = [Windows.Media.VisualTreeHelper]::GetChild($presenter, 0)
+    $check.IsChecked = $false; Press $check
+}
+Assert-That (!$create.IsEnabled -and $status.Text -ceq 'Tick at least one target to change.') 'Never Miss cannot bypass empty target selection'
+$check.IsChecked = $true; Press $check
+Press ($w.FindName('Reset')); Wait-Ui 450
+Assert-That (!$miss.IsChecked -and (Is-Quiet $miss) -and $tag.Text -ceq 'READY' -and !$afterInfo.Content.Miss -and !$create.IsEnabled) 'Reset all clears Never Miss, facts and shimmer'
+In-Front $false
+$animations.SetValue($null, $windowsAnimations)
+$cover = Join-Path $tmp 'nevermiss.png'
+$drawCover = [Delegate]::CreateDelegate([Action[string,string]], $app.GetType('ScenarioTweaker.Look').GetMethod('SavePreview'))
+$drawCover.Invoke($cover, $copyTitle)
+[IO.File]::Copy($cover, (Join-Path $Shots '33-nevermiss-cover.png'), $true)
 
 # Closing the window ends a running Steam worker, so Steam never keeps counting KovaaK's as open.
 $progress = [Collections.Concurrent.ConcurrentQueue[string]]::new()

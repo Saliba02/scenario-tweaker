@@ -211,6 +211,9 @@ public class TestWorkshop : IWorkshop
             new[] { "Smoothsphere 10% Slower 200% HP", "Smoothsphere", "90% SPEED  \u00b7  200% HP" },
             new[] { "Custom warmup", "Custom warmup", "" },
             new[] { "Mix 15% Smaller 7.5% Faster 50% Regen", "Mix", "85% SIZE  \u00b7  107.5% SPEED  \u00b7  50% REGEN" },
+            new[] { "VT 1w3ts Intermediate S5 Never Miss", "VT 1w3ts Intermediate S5", "NEVER MISS" },
+            new[] { "Mix 15% Smaller Never Miss 150% HP 10% Regen", "Mix", "85% SIZE  \u00b7  NEVER MISS  \u00b7  150% HP  \u00b7  10% REGEN" },
+            new[] { "Never Miss", "Never Miss", "" },
             new[] { "10% Faster warmup", "10% Faster warmup", "" }
         };
         var look = typeof(Library).Assembly.GetType("ScenarioTweaker.Look");
@@ -234,17 +237,17 @@ public class TestWorkshop : IWorkshop
                 File.WriteAllBytes(Path.Combine(Path.GetTempPath(), "29-gothic-workshop-cover.png"), steam.Cover);
             }
         }
-        Console.WriteLine("ok: five MTA covers with exact titles, change labels, opaque 512x512 zinc pixels, frame, divider, dagger and text");
+        Console.WriteLine("ok: {0} MTA covers with exact titles, change labels including NEVER MISS, opaque 512x512 zinc pixels, frame, divider, dagger and text", cases.Length);
 
         // Local filenames are ASCII only. Exercise Unicode and punctuation directly at the cover boundary.
         var save = (Action<string, string>)Delegate.CreateDelegate(typeof(Action<string, string>), look.GetMethod("SavePreview"));
-        var names = new[] { "Track \u4e16\u754c", "Aim \U0001f3af", new string('W', 100), "A/B: ?! <test>", "T\u00e9st \u2014 10% Faster", "\U0001f3af" };
+        var names = new[] { "Track \u4e16\u754c", "Aim \U0001f3af", new string('W', 100), "A/B: ?! <test>", "T\u00e9st \u2014 10% Faster", "Static Never Miss", "\U0001f3af" };
         Action<int> draw = i => {
             Check(System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.MTA, "MTA preview");
             string path = Path.Combine(lib.ScenarioFolder, "cover-" + i + ".png");
             string name = names[i % names.Length];
             save(path, name);
-            Check(ValidCover(path, name.EndsWith("10% Faster")), "odd cover " + i);
+            Check(ValidCover(path, name.EndsWith("10% Faster") || name.EndsWith(" Never Miss")), "odd cover " + i);
             if (i == names.Length - 1) CheckCoverFace(File.ReadAllBytes(path), name, true);
         };
         Task.Run(() => {
@@ -810,16 +813,262 @@ Assert-That ($list.Count -eq $files.Count) 'lists every file'
 
 $latin = [Text.Encoding]::GetEncoding(28591)
 $inv = [Globalization.CultureInfo]::InvariantCulture
+
+function Read-PracticeText([string]$text) { [ScenarioTweaker.Scenario]::new([Text.Encoding]::UTF8.GetBytes($text)) }
+function Get-Profile($text, $type, $name) {
+    foreach ($section in [regex]::Matches($text, "(?ms)^\[$type Profile\]\r?\n.*?(?=^\[|\z)")) {
+        if ($section.Value -cmatch ("(?m)^Name=" + [regex]::Escape($name) + "\r?$")) { return $section.Value.TrimEnd() }
+    }
+    throw "Missing $type profile $name"
+}
+function Get-Setting($block, $key) { [regex]::Match($block, "(?m)^$key=([^\r\n]*)").Groups[1].Value }
+function Assert-Hitbox($block, $label) {
+    foreach ($part in 'Type','Height','Radius','HasHead','HeadRadius','HeadOffset') {
+        $main = Get-Setting $block "MainBB$part"
+        if ($main) { Assert-That ((Get-Setting $block "ProjBB$part") -ceq $main) "$label projectile $part equals $main" }
+    }
+}
+function Assert-Refused($scenario, $label) {
+    $refused = $false
+    try { $null = $scenario.Build('Rejected', $never, $scenario.Targets) }
+    catch {
+        $cause = $_.Exception.GetBaseException()
+        $refused = $cause -is [InvalidOperationException] -and $cause.Message -ceq 'Never Miss is only available for static clicking scenarios.'
+    }
+    Assert-That ($refused -and !$scenario.CanNeverMiss) "$label refuses Never Miss"
+}
+$sample = @'
+Name=VT 1w3ts Intermediate S5
+Description=Keep me.
+AuthorsTag=Player
+PlayerCharacters=Other;Backup
+PlayerProfile=Pilot
+PlayerMaxLives=0
+InvinciblePlayer=true
+InvincibleBots=false
+Timelimit=45.599998
+Timescale=0.900
+ScoreMultAccuracy=2.750
+ScorePerKill=7.0
+ScorePerHit=2.0
+ScorePerDamage=0.25
+ScoreLossPerMiss=3
+MultSqrtAcc=true
+[Character Profile]
+Name=Other
+WeaponProfileNames=Auto
+[Weapon Profile]
+Name=Auto
+Category=FullyAuto
+[Character Profile]
+Name=Pilot
+MaxHealth=75.0
+InvinciblePlayer=true
+BlockSelfDamage=true
+WeaponProfileNames=BB Gun;;;;;;;
+MainBBRadius=7.0
+[Bot Profile]
+Name=Ball
+CharacterProfile=Dot
+[Character Profile]
+Name=Dot
+MaxHealth=1.0
+MaxSpeed=0.0
+Gravity=0.0
+AbilityProfileNames=Spark.abilwep;;;
+MainBBType=Spheroid
+MainBBHeight=36.0
+MainBBRadius=18.0
+MainBBHasHead=true
+MainBBHeadRadius=3.0
+MainBBHeadOffset=5.0
+ProjBBType=Capsule
+ProjBBRadius=60.0
+ProjBBHeight=120.0
+ProjBBHasHead=false
+[Movement Ability Profile]
+Name=Dash
+[Weapon Profile]
+Name=BB Gun
+Type=Hitscan
+Category=SemiAuto
+ShotsPerClick=1
+DamagePerShot=1.250
+TimeBetweenShots=0.075
+WeaponModel=Pistol
+WeaponSkin=Zinc
+ShootSound=Click
+HeadshotCapable=true
+HeadshotMultiplier=2.0
+SpreadMin=0.4
+RecoilMax=0.8
+ADSZoom=1.5
+Explosive=false
+Radius=22
+'@
+$lf = [string][char]10
+$sample = $sample.Replace([string][char]13, '')
+$never = [ScenarioTweaker.Change]::new()
+Assert-That $never.IsNothing 'unchanged edit is empty'
+$never.NeverMiss = $true
+$static = Read-PracticeText $sample
+Assert-That (!$never.IsNothing -and $static.IsStaticClicking -and !$static.AlreadyNeverMiss -and $static.CanNeverMiss -and
+    $static.Damage -eq 1.25 -and $static.ShotGap -eq 0.075 -and !$static.HoldToFire) 'PlayerProfile overrides PlayerCharacters and a non-movement ability is allowed'
+$fallback = Read-PracticeText ($sample.Replace('PlayerProfile=Pilot','PlayerProfile=  ').Replace('Other;Backup',' Pilot ;Other').Replace('BB Gun;;;;;;;','; ;BB Gun;Auto'))
+Assert-That ($fallback.CanNeverMiss -and $fallback.Damage -eq 1.25) 'blank PlayerProfile uses first character and first non-empty weapon'
+$fallbackCopy = [Text.Encoding]::UTF8.GetString($fallback.Build('Slots', $never, $fallback.Targets))
+Assert-That ((Get-Setting (Get-Profile $fallbackCopy Character Pilot) WeaponProfileNames) -ceq 'NeverMiss; ;BB Gun;Auto') 'replace only weapon slot zero'
+foreach ($case in @(
+    @('moving','MaxSpeed=0.0','MaxSpeed=0.1'), @('falling','Gravity=0.0','Gravity=-9.81'),
+    @('movement ability','Spark.abilwep','Spark.abilwep;dASH.AbMove'), @('hold to fire','Category=SemiAuto','Category=FullyAuto'),
+    @('shotgun','ShotsPerClick=1','ShotsPerClick=8'), @('invincible','InvincibleBots=false','InvincibleBots=TRUE'),
+    @('tiny helper','MainBBRadius=18.0','MainBBRadius=1.0'), @('unreferenced character','CharacterProfile=Dot','CharacterProfile=Other'),
+    @('missing player','PlayerProfile=Pilot','PlayerProfile=Missing'), @('missing weapon','BB Gun;;;;;;;','Missing')
+)) {
+    $ineligible = Read-PracticeText ($sample.Replace($case[1], $case[2]))
+    Assert-That (!$ineligible.IsStaticClicking -and !$ineligible.AlreadyNeverMiss) "$($case[0]) is not static clicking"
+    Assert-Refused $ineligible $case[0]
+}
+$title = $static.Name
+Assert-That ($static.SuggestName($never) -ceq "$title Never Miss") 'Never Miss alone names the copy'
+$never.Size = 0.85
+Assert-That ($static.SuggestName($never) -ceq "$title 15% Smaller Never Miss") 'size precedes Never Miss'
+$never.Size = 1; $never.Health = 1.5
+Assert-That ($static.SuggestName($never) -ceq "$title Never Miss 150% HP") 'batch HP follows Never Miss'
+$never.Health = 1
+$settings = @{
+    Type='Projectile'; Category='SemiAuto'; ShotsPerClick='1'; MuzzleVelocityMin='X=1000000.000 Y=0.000 Z=0.000'
+    MuzzleVelocityMax='X=1000000.000 Y=0.000 Z=0.000'; InheritOwnerVelocity='0.0'; OriginOffset='X=0.000 Y=0.000 Z=0.000'
+    GravityScale='0.0'; MaxTravelTime='10.0'; DamageFalloffStartDistance='1000000.0'; DamageFalloffStopDistance='1000000.0'
+    DamageAtMaxRange='1.25'; MagazineMax='0'; AmmoPerShot='1'; AmmoReloadedOnKill='0'; CancelReloadOnKill='false'
+    Explosive='true'; Radius='10000.0'; SelfDamageMultiplier='10.0'; ExplodesOnContactWithEnemy='false'; DelayAfterEnemyContact='0.0'
+    ExplodesOnContactWithWorld='false'; DelayAfterWorldContact='0.0'; ExplodesOnNextAttack='false'; DelayAfterSpawn='0.0'
+    BlockedByWorld='false'; BounceOffWorld='false'; BounceCount='0'; Pierces='false'; ProjectileEnemyHitRadius='0.1'
+    ProjectileWorldHitRadius='0.0'; ProjectileAcceleration='0.0'; HomingProjectileAcceleration='0.0'; DelayBeforeShot='0.0'
+    ClearAttackersOnSelfDmg='false'
+}
+$originalGun = Get-Profile $sample Weapon 'BB Gun'
+foreach ($key in 'DamagePerShot','TimeBetweenShots','WeaponModel','WeaponSkin','ShootSound','HeadshotCapable','HeadshotMultiplier','SpreadMin','RecoilMax','ADSZoom') {
+    $settings[$key] = Get-Setting $originalGun $key
+}
+foreach ($scale in 1.0,0.5) {
+    $newline = if ($scale -eq 1) { $lf } else { [Environment]::NewLine }
+    $inputText = [char]0xfeff + $sample.Replace($lf, $newline)
+    $source = Read-PracticeText $inputText
+    $edit = [ScenarioTweaker.Change]::new(); $edit.NeverMiss = $true; $edit.Size = $scale
+    if ($scale -eq 0.5) { $edit.Health = 0.2; $edit.Regen = 0.5 }
+    $bytes = $source.Build('Practice', $edit, $source.Targets)
+    $outputText = [Text.Encoding]::UTF8.GetString($bytes)
+    $reload = [ScenarioTweaker.Scenario]::new($bytes)
+    Assert-That ($reload.AlreadyNeverMiss -and $reload.IsStaticClicking -and !$reload.CanNeverMiss -and $reload.MadeByTweaker -and
+        $reload.Name -ceq 'Practice' -and $reload.Description -ceq ('Keep me. (Edited copy of "' + $title + '" by Player, made with Scenario Tweaker)')) 'reload detects existing Never Miss and intact credit'
+    Assert-Refused $reload 'already Never Miss'
+    $head = ($outputText -split '(?m)^\[',2)[0]
+    $expectedHead = ($inputText -split '(?m)^\[',2)[0].Replace($title,'Practice').Replace('Keep me.', $reload.Description).Replace('PlayerMaxLives=0','PlayerMaxLives=1').Replace('InvinciblePlayer=true','InvinciblePlayer=false')
+    Assert-That ($head -ceq $expectedHead -and $outputText.Replace($newline,'') -notmatch '[\r\n]') 'exact BOM, timer, scores, other headers and consistent newlines'
+    $player = Get-Profile $outputText Character Pilot
+    $gun = Get-Profile $outputText Weapon NeverMiss
+    $bot = Get-Profile $outputText Character Dot
+    Assert-That ((Get-Setting $player InvinciblePlayer) -ceq 'false' -and (Get-Setting $player BlockSelfDamage) -ceq 'false' -and
+        (Get-Setting $player WeaponProfileNames) -ceq 'NeverMiss;;;;;;;') 'only player slot zero and self-damage protections changed'
+    Assert-That ((Get-Profile $outputText Weapon 'BB Gun').Replace($newline,$lf) -ceq $originalGun -and
+        $outputText.Contains($originalGun.Replace($lf,$newline) + $newline + $newline + $gun)) 'clone follows untouched original weapon, including when last line had no newline'
+    foreach ($key in $settings.Keys) {
+        Assert-That ((Get-Setting $gun $key) -ceq $settings[$key] -and [regex]::Matches($gun, "(?m)^$key=").Count -eq 1) "one exact $key on clone"
+    }
+    Assert-Hitbox $bot "scale $scale"
+    Assert-That ($reload.Targets[0].Radius -eq 18 * $scale -and $reload.Targets[0].Health -eq $edit.Health -and
+        ($scale -eq 1 -or $reload.Targets[0].Regen -eq 0.1)) 'size, HP and regen applied before syncing'
+    $splash = [double](Get-Setting $gun DamageAtCenter); $playerHp = [double](Get-Setting $player MaxHealth)
+    $expectedSplash = if ($edit.Health -eq 1) { 0.5 } else { 0.05 }
+    Assert-That ($splash -eq $expectedSplash -and [double](Get-Setting $gun DamageAtEdge) -eq $splash -and
+        $playerHp -eq 2 * $expectedSplash -and $splash -lt $reload.Targets[0].Health -and $splash * 10 -gt $playerHp) "miss kills only player at $($edit.Health * 100)% HP"
+}
+
+# The name alone never establishes whether a file already ends on a miss.
+foreach ($key in 'PlayerMaxLives=1','InvinciblePlayer=false','BlockSelfDamage=false','Type=Projectile','Explosive=true','ExplodesOnContactWithEnemy=false','SelfDamageMultiplier=10.0') {
+    $disabled = if ($key.EndsWith('=false')) { 'true' } else { '0' }
+    $altered = Read-PracticeText ($outputText.Replace($key, $key.Split('=')[0] + '=' + $disabled))
+    Assert-That (!$altered.AlreadyNeverMiss -and $altered.CanNeverMiss) "already detection requires $key"
+}
+$edgeOnly = $outputText.Replace('DamageAtCenter=0.05','DamageAtCenter=0.0')
+Assert-That ((Read-PracticeText $edgeOnly).AlreadyNeverMiss -and !(Read-PracticeText ($edgeOnly.Replace('DamageAtEdge=0.05','DamageAtEdge=0.0'))).AlreadyNeverMiss) 'edge damage alone counts, no damage does not'
+
+# Split every shared bot, even when it was unticked and no target settings changed.
+$extraBot = @'
+[Weapon Profile]
+Name=nevermiss
+Type=Hitscan
+[Bot Profile]
+Name=Second
+CharacterProfile=Pilot
+[Bot Profile]
+Name=Third
+CharacterProfile=PILOT
+'@
+$sharedSource = Read-PracticeText ($sample.Replace('BB Gun;;;;;;;','BB Gun') + $lf + $extraBot)
+$pilot = $sharedSource.Targets | Where-Object Name -eq Pilot
+$dot = $sharedSource.Targets | Where-Object Name -eq Dot
+$pilot.Selected = $false
+Assert-That ($pilot.SharedWithPlayer -and $sharedSource.CanNeverMiss) 'explicit player also used as bot'
+$splitText = [Text.Encoding]::UTF8.GetString($sharedSource.Build('Split', $never, [ScenarioTweaker.Target[]]@($dot)))
+$splitCopy = Read-PracticeText $splitText
+$splitBot = Get-Profile $splitText Character 'Pilot Target'
+Assert-That ($splitCopy.AlreadyNeverMiss -and $splitCopy.Targets.Count -eq 2 -and !($splitCopy.Targets | Where-Object SharedWithPlayer) -and
+    [regex]::Matches($splitText, '(?m)^CharacterProfile=Pilot Target\r?$').Count -eq 2 -and
+    (Get-Setting $splitBot WeaponProfileNames) -ceq 'BB Gun' -and (Get-Setting $splitBot BlockSelfDamage) -ceq 'true' -and
+    (Get-Setting $splitBot MaxHealth) -ceq '75.0') 'Never Miss alone redirects both references and keeps bot HP, weapon and protections'
+Assert-Hitbox $splitBot 'unticked shared bot'
+Assert-That ((Get-Setting (Get-Profile $splitText Character Pilot) WeaponProfileNames) -ceq 'NeverMiss2' -and
+    (Get-Setting (Get-Profile $splitText Weapon NeverMiss2) Type) -ceq 'Projectile' -and
+    (Get-Setting (Get-Profile $splitText Weapon nevermiss) Type) -ceq 'Hitscan') 'case-insensitive collision, no extra slots and original weapon intact'
+$scaled = [ScenarioTweaker.Change]::new(); $scaled.NeverMiss = $true; $scaled.Size = 0.5; $scaled.Health = 0.2
+$weakBot = Read-PracticeText ($sample.Replace('MaxHealth=75.0','MaxHealth=0.08') + $lf + $extraBot)
+$chosen = [ScenarioTweaker.Target[]]@($weakBot.Targets | Where-Object Name -eq Dot)
+$weakText = [Text.Encoding]::UTF8.GetString($weakBot.Build('Weak', $scaled, $chosen))
+Assert-That ((Get-Setting (Get-Profile $weakText Character 'Pilot Target') MaxHealth) -eq '0.08' -and
+    (Get-Setting (Get-Profile $weakText Character 'Pilot Target') ProjBBRadius) -eq '7.0' -and
+    (Get-Setting (Get-Profile $weakText Character Dot) ProjBBRadius) -eq '9.0' -and
+    (Get-Setting (Get-Profile $weakText Weapon NeverMiss2) DamageAtCenter) -eq '0.02') 'unticked weakest bot sets splash while only the chosen bot scales'
+$twoSpeeds = Read-PracticeText ($sample.Replace('MainBBRadius=7.0', "MainBBRadius=7.0$($lf)MaxSpeed=2") + $lf + $extraBot)
+$twoSpeeds.Targets[0].Selected = $false
+Assert-That (!$twoSpeeds.IsStaticClicking) 'unticking a moving target never makes a mixed scenario static'
+Assert-Refused $twoSpeeds 'mixed speeds'
+$helper = Read-PracticeText ($sample.Replace('MainBBRadius=7.0', "MainBBRadius=1.0$($lf)MaxSpeed=20") + $lf + $extraBot)
+Assert-That $helper.CanNeverMiss 'a moving helper is not a real target'
+Write-Output 'Checked Never Miss eligibility, exact projectile and hitboxes, scores, HP, shared profiles, weapon slots, naming and refusal'
+
 $change = New-Object ScenarioTweaker.Change
 $change.Size = 1.5; $change.Speed = 0.8
 $allowed = '^(Name|Description|(Main|Proj)BB(Height|Radius|HeadRadius|HeadOffset)|MaxSpeed|MaxCrouchSpeed|MaxAirSpeed|StopSpeed|StopSpeedThreshold|(Crouching|Air)?Acceleration|BrakingDeceleration|Gravity|JumpVelocity(Min|Max)?|AirJumpVelocity|TerminalVelocity|Flight(Velocity|Accel)(Up|Down)|JetpackThrust|JetpackMaxZVelocity|MainVelocity|UpVelocity)='
 $none = 0; $wrapped = 0; $compared = 0; $split = 0; $bounces = 0; $dash = 0
+$eligible = 0; $existing = 0
 foreach ($item in $list) {
     $s = [ScenarioTweaker.Scenario]::Load($item.Path)
     $picked = [ScenarioTweaker.Target[]]@($s.Targets | Where-Object Selected)
     if ($picked.Count -eq 0) { $none++; Write-Output "no target ticked by default: $($s.Name)" }
 
     $same = $latin.GetString($s.Build('X', (New-Object ScenarioTweaker.Change), $picked)) -split "`n"
+    switch ($s.Name) {
+        'VT 1w3ts Intermediate S5' { Assert-That ($s.CanNeverMiss -and $s.IsStaticClicking -and !$s.AlreadyNeverMiss) 'real VT static clicking' }
+        '1wall6targets TE NeverMiss' { Assert-That ($s.AlreadyNeverMiss -and $s.IsStaticClicking) 'real NeverMiss static clicking' }
+        'Smoothsphere' { Assert-That (!$s.IsStaticClicking -and !$s.CanNeverMiss) 'moving real Smoothsphere' }
+        'Pokeball Frenzy Auto Wide Wall 4 Targets Small' { Assert-That ($s.HoldToFire -and !$s.CanNeverMiss) 'real hold-to-fire Pokeball' }
+    }
+    if ($s.AlreadyNeverMiss) { $existing++; Assert-Refused $s $s.Name }
+    if ($s.CanNeverMiss) {
+        $eligible++
+        $built = $s.Build('X', $never, $picked)
+        $again = [ScenarioTweaker.Scenario]::new($built)
+        Assert-That ($again.AlreadyNeverMiss -and !$again.CanNeverMiss -and $again.MadeByTweaker -and $again.Damage -eq $s.Damage -and
+            $again.ShotGap -eq $s.ShotGap) "$($s.Name) keeps damage and timing, reloads as Never Miss"
+        $copyText = $latin.GetString($built)
+        $fixed = '^(Time(limit|scale)|Score\w+|MultSqrtAcc)='
+        Assert-That ((($same -match $fixed) -join $lf) -ceq ((($copyText -split $lf) -match $fixed) -join $lf)) "$($s.Name) preserves timer and scoring"
+        foreach ($target in $again.Targets | Where-Object Selected) {
+            Assert-Hitbox ($copyText.Substring($target.Start, $target.Length)) "$($s.Name) / $($target.Name)"
+        }
+    }
     $new = $latin.GetString($s.Build('X', $change, $picked)) -split "`n"
     $shared = @($picked | Where-Object SharedWithPlayer)
     if (-not $shared) { Assert-That ($same.Count -eq $new.Count) "$($s.Name): same number of lines" }
@@ -888,6 +1137,7 @@ foreach ($item in $list) {
         Assert-That ([Math]::Abs($b.Speed - $a.Speed * $v) -lt 0.001) "$($s.Name) / $($a.Name): speed"
     }
 }
+Write-Output "Never Miss: $eligible real eligible scenarios rebuilt in memory, $existing existing variants refused"
 Write-Output "wrapped files: $wrapped, changed lines checked: $compared, scenarios with nothing ticked: $none, player and bots separated: $split, bounce and flight numbers checked: $bounces, dash speeds changed: $dash"
 
 # Saving: never overwrites, and bad names are refused.

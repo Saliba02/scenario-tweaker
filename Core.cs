@@ -49,6 +49,7 @@ namespace ScenarioTweaker
         public double Regen { get; set; }       // health per second; below zero means it drains by itself
         // True when the player uses this same character too.
         public bool SharedWithPlayer;
+        internal bool IsBot;
         public bool Selected { get; set; }
         public string Detail
         {
@@ -64,7 +65,8 @@ namespace ScenarioTweaker
     {
         public double Size = 1, Speed = 1, Health = 1;
         public double Regen = -1;   // share of full health healed each second; below zero leaves it alone
-        public bool IsNothing { get { return Size == 1 && Speed == 1 && Health == 1 && Regen < 0; } }
+        public bool NeverMiss;
+        public bool IsNothing { get { return Size == 1 && Speed == 1 && Health == 1 && Regen < 0 && !NeverMiss; } }
     }
 
     public class Scenario
@@ -91,12 +93,15 @@ namespace ScenarioTweaker
             "FlightVelocityUp", "FlightVelocityDown", "FlightAccelUp", "FlightAccelDown", "JetpackMaxZVelocity" };
         static readonly string[] DashKeys = { "MainVelocity", "UpVelocity" };
 
-        string text;
+        string text, playerName, weaponName;
         public string Name { get; private set; }
         public string Author { get; private set; }
         public string Description { get; private set; }
         public List<Target> Targets { get; private set; }
         public bool CanKill { get; private set; }
+        public bool IsStaticClicking { get; private set; }
+        public bool AlreadyNeverMiss { get; private set; }
+        public bool CanNeverMiss { get { return IsStaticClicking && !AlreadyNeverMiss; } }
 
         // The player's main weapon. Damage is 0 when the scenario doesn't say.
         public double Damage { get; private set; }
@@ -122,6 +127,8 @@ namespace ScenarioTweaker
                 Regex.IsMatch(description.Substring(0, description.Length - CreditEnding.Length),
                     @"\(Edited copy of "".+""(?: by .+)?\z");
             if (Name.Length == 0) throw new InvalidDataException("This file has no scenario name in it.");
+            playerName = Value(head, "PlayerProfile");
+            if (playerName.Length == 0) playerName = Value(head, "PlayerCharacters").Split(';')[0].Trim();
             Targets = FindTargets(head);
             CanKill = !string.Equals(Value(head, "InvincibleBots"), "true", StringComparison.OrdinalIgnoreCase);
             ReadWeapon(head);
@@ -201,15 +208,39 @@ namespace ScenarioTweaker
             return string.Join(",\t", fields);
         }
 
+        static Match Profile(string source, string type, string name)
+        {
+            if (string.IsNullOrEmpty(name)) return Match.Empty;
+            return Sections(type, source).Cast<Match>().FirstOrDefault(m => Same(Value(m.Value, "Name"), name)) ?? Match.Empty;
+        }
+
         void ReadWeapon(string head)
         {
-            string player = Value(head, "PlayerCharacters").Split(';')[0].Trim();
-            string body = Sections("Character Profile").Cast<Match>().Select(m => m.Value).FirstOrDefault(b => Same(Value(b, "Name"), player)) ?? "";
-            string gun = Value(body, "WeaponProfileNames").Split(';').Select(s => s.Trim()).FirstOrDefault(s => s.Length > 0) ?? "";
-            string weapon = Sections("Weapon Profile").Cast<Match>().Select(m => m.Value).FirstOrDefault(b => Same(Value(b, "Name"), gun)) ?? "";
-            Damage = Math.Max(0, Number(Value(weapon, "DamagePerShot"), 0) * Math.Max(1, Number(Value(weapon, "ShotsPerClick"), 1)));
+            string body = Profile(text, "Character Profile", playerName).Value;
+            weaponName = Value(body, "WeaponProfileNames").Split(';').Select(s => s.Trim()).FirstOrDefault(s => s.Length > 0);
+            string weapon = Profile(text, "Weapon Profile", weaponName).Value;
+            if (weapon.Length == 0) return;
+            double shots = Math.Max(1, Number(Value(weapon, "ShotsPerClick"), 1));
+            Damage = Math.Max(0, Number(Value(weapon, "DamagePerShot"), 0) * shots);
             ShotGap = Number(Value(weapon, "TimeBetweenShots"), 0);
             HoldToFire = Same(Value(weapon, "Category"), "FullyAuto");
+            AlreadyNeverMiss = Number(Value(head, "PlayerMaxLives"), 0) == 1 &&
+                !Same(Value(head, "InvinciblePlayer"), "true") && !Same(Value(body, "InvinciblePlayer"), "true") &&
+                !Same(Value(body, "BlockSelfDamage"), "true") && Same(Value(weapon, "Type"), "Projectile") &&
+                Same(Value(weapon, "Explosive"), "true") && !Same(Value(weapon, "ExplodesOnContactWithEnemy"), "true") &&
+                Number(Value(weapon, "SelfDamageMultiplier"), 0) > 0 &&
+                (Number(Value(weapon, "DamageAtCenter"), 0) > 0 || Number(Value(weapon, "DamageAtEdge"), 0) > 0);
+
+            // Check the default bot selection once, before the editor can untick a moving target.
+            if (!CanKill || HoldToFire || shots != 1 || !Targets.Any(t => t.Selected)) return;
+            var movement = new HashSet<string>(Sections("Movement Ability Profile", text).Cast<Match>()
+                .Select(m => Value(m.Value, "Name")), StringComparer.OrdinalIgnoreCase);
+            foreach (Target t in Targets.Where(t => t.Selected))
+            {
+                string block = text.Substring(t.Start, t.Length);
+                if (t.Speed != 0 || Number(Value(block, "Gravity"), 0) != 0 || movement.Overlaps(Abilities(block))) return;
+            }
+            IsStaticClicking = true;
         }
 
         static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
@@ -245,17 +276,18 @@ namespace ScenarioTweaker
         List<Target> FindTargets(string head)
         {
             var player = new HashSet<string>(Value(head, "PlayerCharacters").Split(';').Select(s => s.Trim()), StringComparer.OrdinalIgnoreCase);
+            player.Add(playerName);
             var bots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (Match m in Sections("Bot Profile")) bots.Add(Value(m.Value, "CharacterProfile"));
+            foreach (Match m in Sections("Bot Profile", text)) bots.Add(Value(m.Value, "CharacterProfile"));
 
             var found = new List<Target>();
-            foreach (Match m in Sections("Character Profile"))
+            foreach (Match m in Sections("Character Profile", text))
             {
                 string raw = Value(m.Value, "Name");
                 bool isPlayer = player.Contains(raw), isBot = bots.Contains(raw);
                 if (isPlayer && !isBot) continue;
                 var t = new Target {
-                    Start = m.Index, Length = m.Length, Name = Readable(raw), SharedWithPlayer = isPlayer,
+                    Start = m.Index, Length = m.Length, Name = Readable(raw), SharedWithPlayer = isPlayer, IsBot = isBot,
                     Shape = Value(m.Value, "MainBBType"),
                     Height = Number(Value(m.Value, "MainBBHeight"), 0),
                     Radius = Number(Value(m.Value, "MainBBRadius"), 0),
@@ -271,9 +303,9 @@ namespace ScenarioTweaker
 
         const string BotSection = @"(?ms)^\[Bot Profile\]\r?\n.*?(?=^\[|\z)";
 
-        MatchCollection Sections(string name)
+        static MatchCollection Sections(string name, string source)
         {
-            return Regex.Matches(text, @"(?ms)^\[" + name + @"\]\r?\n.*?(?=^\[|\z)");
+            return Regex.Matches(source, @"(?ms)^\[" + name + @"\]\r?\n.*?(?=^\[|\z)");
         }
 
         static string Scale(string block, string[] keys, double by)
@@ -294,7 +326,7 @@ namespace ScenarioTweaker
 
         static IEnumerable<string> Abilities(string block)
         {
-            return Value(block, "AbilityProfileNames").Split(';').Select(s => Regex.Replace(s.Trim(), @"\.ab\w+$", "")).Where(s => s.Length > 0);
+            return Value(block, "AbilityProfileNames").Split(';').Select(s => Regex.Replace(s.Trim(), @"(?i)\.ab\w+$", "")).Where(s => s.Length > 0);
         }
 
         // Dashes and leaps have their own speeds. One that the player or an unticked bot also uses stays as it is.
@@ -304,7 +336,7 @@ namespace ScenarioTweaker
             var starts = new HashSet<int>(picked.Where(t => !t.SharedWithPlayer).Select(t => t.Start));
             var ours = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var others = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (Match m in Sections("Character Profile"))
+            foreach (Match m in Sections("Character Profile", text))
                 (starts.Contains(m.Index) ? ours : others).UnionWith(Abilities(m.Value));
             ours.ExceptWith(others);
             return Regex.Replace(result, @"(?ms)^\[Movement Ability Profile\]\r?\n.*?(?=^\[|\z)", m =>
@@ -313,24 +345,110 @@ namespace ScenarioTweaker
 
         static string Format(double d) { return Math.Round(d, 5).ToString("0.0####", Inv); }
 
+        // Keep existing settings in place, inserting missing ones before the section's trailing newlines.
+        static string SetFields(string block, Dictionary<string, string> fields)
+        {
+            var written = new HashSet<string>();
+            block = Regex.Replace(block, @"(?m)^(" + Bom + @")?(\w+)=[^\r\n]*", m => {
+                string key = m.Groups[2].Value, value;
+                if (!fields.TryGetValue(key, out value)) return m.Value;
+                written.Add(key);
+                return m.Groups[1].Value + key + "=" + value;
+            });
+            string newline = block.Contains("\r\n") ? "\r\n" : "\n";
+            string extra = string.Concat(fields.Where(f => !written.Contains(f.Key)).Select(f => newline + f.Key + "=" + f.Value));
+            return block.Insert(block.TrimEnd('\r', '\n').Length, extra);
+        }
+
+        static string AppendProfile(string original, string copy)
+        {
+            string newline = original.Contains("\r\n") ? "\r\n" : "\n";
+            return original.TrimEnd('\r', '\n') + newline + newline + copy;
+        }
+
+        static string SyncHitbox(string block)
+        {
+            var fields = new Dictionary<string, string>();
+            foreach (string part in new[] { "Type", "Height", "Radius", "HasHead", "HeadRadius", "HeadOffset" })
+            {
+                string value = Value(block, "MainBB" + part);
+                if (value.Length > 0) fields["ProjBB" + part] = value;
+            }
+            return SetFields(block, fields);
+        }
+
+        string NeverMissBody(string body, double minBotHp)
+        {
+            double playerHp = minBotHp >= 1 ? 1 : Math.Max(0.01, minBotHp * 0.5);
+            double splash = minBotHp >= 1 ? 0.5 : Math.Max(0.005, minBotHp * 0.25);
+            var names = new HashSet<string>(Sections("Weapon Profile", body).Cast<Match>()
+                .Select(m => Value(m.Value, "Name")), StringComparer.OrdinalIgnoreCase);
+            string name = "NeverMiss";
+            for (int i = 2; names.Contains(name); i++) name = "NeverMiss" + i.ToString(Inv);
+
+            Match player = Profile(body, "Character Profile", playerName);
+            string[] slots = Value(player.Value, "WeaponProfileNames", false).Split(';');
+            slots[0] = name;
+            string updated = SetFields(player.Value, new Dictionary<string, string> {
+                { "MaxHealth", Format(playerHp) }, { "InvinciblePlayer", "false" }, { "BlockSelfDamage", "false" },
+                { "WeaponProfileNames", string.Join(";", slots) }
+            });
+            body = body.Remove(player.Index, player.Length).Insert(player.Index, updated);
+
+            // Only the player's first slot uses this weapon. Other characters keep the original.
+            Match weapon = Profile(body, "Weapon Profile", weaponName);
+            const string velocity = "X=1000000.000 Y=0.000 Z=0.000";
+            var settings = new Dictionary<string, string> {
+                { "Name", name }, { "Type", "Projectile" }, { "Category", "SemiAuto" }, { "ShotsPerClick", "1" },
+                { "MuzzleVelocityMin", velocity }, { "MuzzleVelocityMax", velocity },
+                { "InheritOwnerVelocity", "0.0" }, { "OriginOffset", "X=0.000 Y=0.000 Z=0.000" },
+                { "GravityScale", "0.0" }, { "MaxTravelTime", "10.0" },
+                { "DamageFalloffStartDistance", "1000000.0" }, { "DamageFalloffStopDistance", "1000000.0" },
+                { "MagazineMax", "0" }, { "AmmoPerShot", "1" }, { "AmmoReloadedOnKill", "0" }, { "CancelReloadOnKill", "false" },
+                { "Explosive", "true" }, { "Radius", "10000.0" }, { "DamageAtCenter", Format(splash) },
+                { "DamageAtEdge", Format(splash) }, { "SelfDamageMultiplier", "10.0" },
+                { "ExplodesOnContactWithEnemy", "false" }, { "DelayAfterEnemyContact", "0.0" },
+                { "ExplodesOnContactWithWorld", "false" }, { "DelayAfterWorldContact", "0.0" },
+                { "ExplodesOnNextAttack", "false" }, { "DelayAfterSpawn", "0.0" },
+                { "BlockedByWorld", "false" }, { "BounceOffWorld", "false" }, { "BounceCount", "0" }, { "Pierces", "false" },
+                { "ProjectileEnemyHitRadius", "0.1" }, { "ProjectileWorldHitRadius", "0.0" },
+                { "ProjectileAcceleration", "0.0" }, { "HomingProjectileAcceleration", "0.0" },
+                { "DelayBeforeShot", "0.0" }, { "ClearAttackersOnSelfDmg", "false" }
+            };
+            if (Damage > 0) settings["DamageAtMaxRange"] = Format(Damage);
+            string pair = AppendProfile(weapon.Value, SetFields(weapon.Value, settings));
+            return body.Remove(weapon.Index, weapon.Length).Insert(weapon.Index, pair);
+        }
+
         // Returns the bytes of the new copy. The loaded scenario itself never changes.
         public byte[] Build(string newName, Change change, IEnumerable<Target> targets)
         {
+            if (change.NeverMiss && !CanNeverMiss)
+                throw new InvalidOperationException("Never Miss is only available for static clicking scenarios.");
             string result = text;
             var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             // Last one first, so earlier positions stay correct.
             List<Target> picked = targets.ToList();
-            foreach (Target t in picked.OrderByDescending(x => x.Start))
+            var edits = change.NeverMiss ? picked.Union(Targets.Where(t => t.IsBot)) : picked;
+            double minBotHp = double.PositiveInfinity;
+            foreach (Target t in edits.OrderByDescending(x => x.Start))
             {
-                string block = Speed(Scale(text.Substring(t.Start, t.Length), SizeKeys, change.Size), change.Speed);
                 string original = text.Substring(t.Start, t.Length);
-                block = ChangeHealth(block, t, change);
-                if (t.SharedWithPlayer && block != original)
+                string block = original;
+                if (!change.NeverMiss || picked.Contains(t))
+                    block = ChangeHealth(Speed(Scale(block, SizeKeys, change.Size), change.Speed), t, change);
+                if (change.NeverMiss && t.IsBot)
+                {
+                    block = SyncHitbox(block);
+                    double hp = Number(Value(block, "MaxHealth"), 0);
+                    if (hp > 0) minBotHp = Math.Min(minBotHp, hp);
+                }
+                if (t.SharedWithPlayer && (change.NeverMiss || block != original))
                 {
                     // Give the bots their own character, so the player stays the same.
                     string oldName = Value(original, "Name"), botName = oldName + " Target";
-                    while (text.Contains("Name=" + botName)) botName += "2";
-                    block = original + new Regex(@"(?m)^Name=[^\r\n]*").Replace(block, m => "Name=" + botName, 1);
+                    while (text.IndexOf("Name=" + botName, StringComparison.OrdinalIgnoreCase) >= 0) botName += "2";
+                    block = AppendProfile(original, new Regex(@"(?m)^Name=[^\r\n]*").Replace(block, m => "Name=" + botName, 1));
                     moved[oldName] = botName;
                 }
                 result = result.Substring(0, t.Start) + block + result.Substring(t.Start + t.Length);
@@ -340,6 +458,13 @@ namespace ScenarioTweaker
                     moved.ContainsKey(m.Groups[1].Value.Trim()) ? "CharacterProfile=" + moved[m.Groups[1].Value.Trim()] : m.Value));
             result = Dashes(result, picked, change.Speed);
             string head = Head(text), body = result.Substring(head.Length);
+            if (change.NeverMiss)
+            {
+                body = NeverMissBody(body, double.IsPositiveInfinity(minBotHp) ? 1 : minBotHp);
+                head = SetFields(head, new Dictionary<string, string> {
+                    { "PlayerMaxLives", "1" }, { "InvinciblePlayer", "false" }
+                });
+            }
             string credit = " (Edited copy of \"" + Value(head, "Name") + "\"" +
                 (Value(head, "AuthorsTag").Length > 0 ? " by " + Value(head, "AuthorsTag") : "") + CreditEnding;
             head = new Regex(@"(?m)^(" + Bom + @")?Name=[^\r\n]*").Replace(head, m => m.Groups[1].Value + "Name=" + newName, 1);
@@ -359,6 +484,7 @@ namespace ScenarioTweaker
             var parts = new List<string>();
             if (c.Size != 1) parts.Add(Percent(c.Size) + (c.Size > 1 ? " Bigger" : " Smaller"));
             if (c.Speed != 1) parts.Add(Percent(c.Speed) + (c.Speed > 1 ? " Faster" : " Slower"));
+            if (c.NeverMiss) parts.Add("Never Miss");
             string clean = Regex.Replace(Name, @"[^\x20-\x7E]|[<>:""/\\|?*]", "");
             return Regex.Replace(clean + " " + string.Join(" ", parts) + Ending(c), " {2,}", " ").Trim();
         }

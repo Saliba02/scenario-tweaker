@@ -6,6 +6,7 @@
   <Window.Resources>
     <SolidColorBrush x:Key="Ink" Color="#F2F2F3"/>
     <SolidColorBrush x:Key="Soft" Color="#929299"/>
+    <SolidColorBrush x:Key="Dim" Color="#6A6A72"/>
     <SolidColorBrush x:Key="Card" Color="#0D0D10"/>
     <SolidColorBrush x:Key="Field" Color="#1C1C1F"/>
     <SolidColorBrush x:Key="Line" Color="#1F1F24"/>
@@ -133,6 +134,8 @@
         <TextBlock Grid.Column="1" Style="{StaticResource FactValue}" Text="{Binding Size}"/>
         <TextBlock Grid.Row="1" Text="Speed" Foreground="{StaticResource Soft}"/>
         <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource FactValue}" Text="{Binding Speed}"/>
+        <TextBlock x:Name="missLabel" Grid.Row="1" Grid.Column="2" Text="Miss" Margin="18,0,10,0" Foreground="{StaticResource Soft}"/>
+        <TextBlock x:Name="missValue" Grid.Row="1" Grid.Column="3" Style="{StaticResource FactValue}" Text="{Binding Miss}"/>
         <TextBlock x:Name="killLabel" Grid.Row="2" Text="Kill in" Foreground="{StaticResource Soft}"/>
         <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource FactValue}" Text="{Binding Kill}"/>
         <TextBlock x:Name="healLabel" Grid.Row="2" Grid.Column="2" Text="Heals" Margin="18,0,10,0" Foreground="{StaticResource Soft}"/>
@@ -141,6 +144,10 @@
       <DataTemplate.Triggers>
         <DataTrigger Binding="{Binding}" Value="{x:Null}"><Setter TargetName="facts" Property="Visibility" Value="Collapsed"/></DataTrigger>
         <DataTrigger Binding="{Binding Kill}" Value="{x:Null}"><Setter TargetName="killLabel" Property="Visibility" Value="Collapsed"/></DataTrigger>
+        <DataTrigger Binding="{Binding Miss}" Value="{x:Null}">
+          <Setter TargetName="missLabel" Property="Visibility" Value="Collapsed"/>
+          <Setter TargetName="missValue" Property="Visibility" Value="Collapsed"/>
+        </DataTrigger>
         <DataTrigger Binding="{Binding Heals}" Value="{x:Null}"><Setter TargetName="healLabel" Property="Visibility" Value="Collapsed"/></DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
@@ -300,6 +307,7 @@
 
     <Style TargetType="ToggleButton">
       <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+      <Setter Property="Padding" Value="0,3"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="FontSize" Value="12.5"/>
       <Setter Property="Foreground" Value="#C4C4C8"/>
@@ -315,10 +323,11 @@
               <Border x:Name="b" Background="{StaticResource Field}" CornerRadius="4"/>
               <Border x:Name="wash" Background="{StaticResource Wash}" CornerRadius="4" Opacity="0" IsHitTestVisible="False"/>
               <Border x:Name="band" Background="{StaticResource Band}" CornerRadius="4" Opacity="0" IsHitTestVisible="False"/>
-              <Border x:Name="rim" BorderBrush="#003F3F46" BorderThickness="1" CornerRadius="4" Padding="0,3"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <Border x:Name="rim" BorderBrush="#003F3F46" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
             </Grid>
             <ControlTemplate.Triggers>
               <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="White"/><Setter Property="Foreground" Value="#09090B"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.3"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -422,7 +431,7 @@
         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
           <RowDefinition Height="56"/><RowDefinition/><RowDefinition Height="84"/>
-          <RowDefinition Height="122"/><RowDefinition Height="Auto"/><RowDefinition Height="40"/>
+          <RowDefinition Height="122"/><RowDefinition Height="44"/><RowDefinition Height="Auto"/><RowDefinition Height="40"/>
         </Grid.RowDefinitions>
         <Border Style="{StaticResource Section}" Grid.ColumnSpan="2">
           <DockPanel Margin="20,0" VerticalAlignment="Center">
@@ -512,10 +521,19 @@
           </DockPanel>
         </Border>
         <Border Grid.Row="1" Grid.RowSpan="3" Grid.Column="1" Panel.ZIndex="2" Width="1" HorizontalAlignment="Left" Background="{StaticResource Line}"/>
-        <Border Grid.Row="4" Grid.ColumnSpan="2" x:Name="TargetsPanel" Style="{StaticResource Section}" Padding="20,8" Visibility="Collapsed">
+        <Border Grid.Row="4" Grid.ColumnSpan="2" Style="{StaticResource Section}" Padding="20,0">
+          <DockPanel>
+            <ToggleButton x:Name="NeverMiss" Content="Never Miss" AutomationProperties.Name="Never Miss"
+                          FontFamily="{Binding FontFamily, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
+                          FontSize="14.5" FontWeight="Medium" Padding="14,4" VerticalAlignment="Center"/>
+            <TextBlock x:Name="NeverMissTag" DockPanel.Dock="Right" FontFamily="Cascadia Mono, Consolas" FontSize="12" VerticalAlignment="Center"/>
+            <TextBlock x:Name="NeverMissHint" Margin="12,0" Style="{StaticResource Detail}" VerticalAlignment="Center"/>
+          </DockPanel>
+        </Border>
+        <Border Grid.Row="5" Grid.ColumnSpan="2" x:Name="TargetsPanel" Style="{StaticResource Section}" Padding="20,8" Visibility="Collapsed">
           <StackPanel>
             <TextBlock x:Name="TargetsTitle" Style="{StaticResource Heading}" Margin="0,0,0,4"/>
-            <ScrollViewer MaxHeight="72" VerticalScrollBarVisibility="Auto">
+            <ScrollViewer MaxHeight="81" VerticalScrollBarVisibility="Auto">
               <ItemsControl x:Name="TargetsList">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>
@@ -528,7 +546,7 @@
             </ScrollViewer>
           </StackPanel>
         </Border>
-        <DockPanel Grid.Row="5" Grid.ColumnSpan="2" Margin="20,0,12,0">
+        <DockPanel Grid.Row="6" Grid.ColumnSpan="2" Margin="20,0,12,0">
           <Button x:Name="Reset" DockPanel.Dock="Right" Content="Reset all" Padding="10,4" FontSize="14" Background="Transparent"
                   Foreground="{StaticResource Soft}" VerticalAlignment="Center"/>
           <TextBlock x:Name="Note" Style="{StaticResource Detail}" VerticalAlignment="Center" Margin="0,0,12,0"/>
