@@ -895,8 +895,9 @@ function Assert-NeverMissLayout($width, $height, $summary = 'Ends run') {
             $label.TranslatePoint([Windows.Point]::new(0,0), $facts.FindName('healLabel')).X -eq 0) 'all three targets fit and Miss aligns with Heals'
     }
 }
+$staticPrompt = 'Move a slider, tick a value, or pick a static mode.'
 Assert-That ($miss.IsEnabled -and !$miss.IsChecked -and $tag.Text -ceq 'READY' -and $tag.Foreground.Color.ToString() -eq '#FF929299' -and
-    $hint.Text -ceq $ready -and !$create.IsEnabled -and $status.Text.Contains('Never Miss') -and !$afterInfo.Content.Miss) 'static clicking starts ready with no pending edit'
+    $hint.Text -ceq $ready -and !$create.IsEnabled -and $status.Text -ceq $staticPrompt -and !$afterInfo.Content.Miss) 'static clicking starts ready with no pending edit'
 Assert-That (!($rules | Where-Object { !$_.IsEnabled -or $_.IsChecked -or $_.FontFamily -ne $w.FontFamily -or
     $_.FontWeight -ne 'Medium' -or $_.FontSize -ne 14 -or (Part $_ 'rim').Padding -ne [Windows.Thickness]::new(12,3,12,3) }) -and
     [Windows.Automation.AutomationProperties]::GetName($miss) -ceq 'Never Miss' -and
@@ -937,7 +938,7 @@ Assert-That (!$moving.AlreadyNeverMiss -and $moving.HoldToFire) 'a moving copy r
 Press ($w.FindName('Reset'))
 Open-Local $copyTitle
 Assert-That (!$miss.IsEnabled -and !$bard.IsEnabled -and $poke.IsEnabled -and $tag.Text -ceq 'READY' -and $tag.Foreground.Color.ToString() -eq '#FF929299' -and
-    $hint.Text.Contains('Never Miss') -and !$afterInfo.Content.Miss -and !$create.IsEnabled) 'existing Never Miss cannot be applied twice'
+    $hint.Text.Contains('Never Miss') -and $status.Text -ceq $staticPrompt -and !$afterInfo.Content.Miss -and !$create.IsEnabled) 'existing Never Miss cannot be applied twice'
 $w.Width = 1100; $w.Height = 760
 Open-Local '1w3ts reload'
 Toggle-NeverMiss
@@ -992,10 +993,12 @@ Assert-That ($name.Text -ceq "$staticName VBR Never Miss" -and $create.Content -
 Tick HealthChips 80; Tick HealthChips 130
 Assert-NeverMissLayout 1120 820 ('VBR' + $joiner + 'Never Miss')
 Assert-That ($tag.Text -ceq '2 ACTIVE' -and $hint.Text.Contains('miss') -and $hint.Text.Contains('strafes')) 'live tag counts enabled modes and explains them'
-Save-Shot '34-static-modes-combo'
 $variant = Save-Variant 'VBR Never Miss'
 Assert-That ($variant.AlreadyVbr -and $variant.AlreadyNeverMiss -and $variant.Targets[0].Speed -eq 105) 'VBR and Never Miss copy reloads'
-Toggle-Rule $pressure; Toggle-Rule $shrink; Toggle-Rule $poke
+Toggle-Rule $pressure
+Assert-NeverMissLayout 1120 820 (@('VBR','Pressure','Never Miss') -join $joiner)
+Save-Shot '34-static-modes-combo'
+Toggle-Rule $shrink; Toggle-Rule $poke
 Wait-Ui 200
 $litRules = @($rules | Where-Object IsChecked)
 Assert-That ($tag.Text -eq '5 ACTIVE' -and $litRules.Count -eq 5 -and !($litRules | Where-Object {
@@ -1052,7 +1055,7 @@ $drawCover = [Delegate]::CreateDelegate([Action[string,string]], $app.GetType('S
 $drawCover.Invoke($cover, $copyTitle)
 [IO.File]::Copy($cover, (Join-Path $Shots '33-nevermiss-cover.png'), $true)
 $modeCover = Join-Path $tmp 'modes.png'
-$drawCover.Invoke($modeCover, "$staticName Pressure Shrink Never Miss")
+$drawCover.Invoke($modeCover, "$staticName 15% Smaller VBR Never Miss")
 [IO.File]::Copy($modeCover, (Join-Path $Shots '37-static-modes-cover.png'), $true)
 
 # Closing the window ends a running Steam worker, so Steam never keeps counting KovaaK's as open.

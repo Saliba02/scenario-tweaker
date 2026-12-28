@@ -352,7 +352,7 @@ namespace ScenarioTweaker
 
         bool IsVbrTarget(double speed, IEnumerable<string> bots)
         {
-            if (speed <= 0 || speed > 150) return false;
+            if (speed <= 0 || speed > 350) return false;
             var dodges = Names(bots.SelectMany(b => Entries(Value(b, "DodgeProfileNames"))));
             if (dodges.Count == 0) return false;
             foreach (string name in dodges)
@@ -598,14 +598,19 @@ namespace ScenarioTweaker
                 "AIUseOnGround=true", "AIUseInAir=true", "AIReuseTimer=0.01", "AIMinSelfHealth=0.0",
                 "AIMaxSelfHealth=100.0", "AIMinTargHealth=0.0", "AIMaxTargHealth=100.0", "AIMinTargDist=0.0",
                 "AIMaxTargDist=900000.0", "AIMaxTargFOV=360.0", "AIDamageReaction=false");
+            // UseWeapons activates the timer ability, but must not let targets fire their own guns.
             body = Edit(body, "Character", characters, b => SetFields(b, new Dictionary<string, string> {
-                { "BlockSelfDamage", "false" },
+                { "WeaponProfileNames", "" }, { "BlockSelfDamage", "false" },
                 { "AbilityProfileNames", string.Join(";", Entries(Value(b, "AbilityProfileNames")).Concat(new[] { ability + ".abilwep" })) }
             }));
-            return Edit(body, "Bot", scoredBots, b => SetFields(b, new Dictionary<string, string> {
-                { "UseWeapons", "true" }, { "NoAiming", "false" }, { "UseAbilityFrequency", "1.0" },
-                { "UseAbilityFreqMinTime", "0.0" }, { "UseAbilityFreqMaxTime", "0.0" }
-            }));
+            return Edit(body, "Bot", scoredBots, b => {
+                var fields = new Dictionary<string, string> {
+                    { "UseWeapons", "true" }, { "NoAiming", "false" }, { "UseAbilityFrequency", "1.0" },
+                    { "UseAbilityFreqMinTime", "0.0" }, { "UseAbilityFreqMaxTime", "0.0" }
+                };
+                if (Value(b, "WeaponsProfileNames", false).Length > 0) fields["WeaponsProfileNames"] = "";
+                return SetFields(b, fields);
+            });
         }
 
         string AddShrink(string body, ref string head)

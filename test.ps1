@@ -1062,7 +1062,7 @@ $automatic = Read-PracticeText ($sample.Replace('Category=SemiAuto','Category=Fu
 $automaticCopy = [ScenarioTweaker.Scenario]::new($automatic.Build('Auto', $never, $automatic.Targets))
 Assert-That ($automatic.AlreadyPokeball -and $automatic.CanNeverMiss -and !$automatic.CanBardpill -and !$automatic.CanPokeball -and
     $automaticCopy.AlreadyPokeball -and $automaticCopy.AlreadyNeverMiss -and $automaticCopy.ShotGap -eq 0.075) 'fully automatic static maps preserve fire rate through Never Miss'
-$strafe = $sample.Replace('MaxSpeed=0.0','MaxSpeed=150.0').Replace('Name=Ball', "Name=Ball$($lf)DodgeProfileNames=Quick;;") + $lf + @'
+$strafe = $sample.Replace('MaxSpeed=0.0','MaxSpeed=350.0').Replace('Name=Ball', "Name=Ball$($lf)DodgeProfileNames=Quick;;") + $lf + @'
 [Dodge Profile]
 Name=Quick
 ToggleLeftRight=true
@@ -1077,10 +1077,21 @@ Assert-That ($fastAuto.AlreadyVbr -and $fastAuto.AlreadyPokeball -and $fastAuto.
 foreach ($bad in 'Quick;Slow','Quick;Missing','Slow','') {
     Assert-That (!(Read-PracticeText ($strafe.Replace('Quick;;',$bad))).IsStaticClicking) "VBR needs every dodge to qualify ($bad)"
 }
-foreach ($bad in $strafe.Replace('150.0','150.1'), $strafe.Replace('0.25','0.0'), $strafe.Replace('ToggleLeftRight=true','ToggleLeftRight=false'),
+foreach ($bad in $strafe.Replace('350.0','350.1'), $strafe.Replace('0.25','0.0'), $strafe.Replace('ToggleLeftRight=true','ToggleLeftRight=false'),
     $strafe.Replace('Spark.abilwep','Dash.abilmov'), $strafe.Replace('Gravity=0.0','Gravity=1.0')) {
     Assert-That (!(Read-PracticeText $bad).IsStaticClicking) 'invalid speed, delay, direction, dash or gravity excludes VBR'
 }
+foreach ($speed in 0.1,2,3) {
+    $edit = [ScenarioTweaker.Change]::new()
+    $edit.Vbr = $true; $edit.Speed = $speed
+    $fast = $latin.GetString($static.Build('Fast', $edit, $static.Targets))
+    $reload = Read-PracticeText $fast
+    Assert-Settings (Get-Profile $fast Character Dot) @{ MaxSpeed=($speed * 105).ToString('0.0', $inv); Gravity='0.0' } "$($speed * 100)% VBR"
+    Assert-That ($reload.IsStaticClicking -and $reload.AlreadyVbr -and $reload.CanNeverMiss) "$($speed * 100)% VBR reloads as static"
+    $slowDodge = Read-PracticeText ($fast.Replace('MaxLRTimeChange=0.125','MaxLRTimeChange=1.0'))
+    Assert-That (!$slowDodge.IsStaticClicking) "zero gravity and a one-second strafe at $($speed * 100)% are not VBR"
+}
+Write-Output 'Checked VBR reloads at 10%, 200% and 300% speed and rejected one-second strafes'
 $balloons = $sample.Replace('Spark.abilwep','Approach.abilmov;Depart.abilmov;Blow.abilwep') + $lf + @'
 [Movement Ability Profile]
 Name=Approach
@@ -1116,6 +1127,54 @@ Assert-That ((Get-Setting (Get-Profile $safe Weapon 'Mutual Annihilation') Radiu
     (Get-Setting (Get-Profile $safe Weapon NeverMiss) Radius) -ceq '10000.0' -and
     (Fixed-Settings $safe) -ceq (Fixed-Settings $balloons)) 'only bot explosives are limited on Pressure with Never Miss'
 
+function Assert-PressureCopies($scenario, $original) {
+    $player = Get-Setting $original PlayerProfile
+    $slots = Get-Setting (Get-Profile $original Character $player) WeaponProfileNames
+    $gun = $slots.Split(';')[0]
+    $bots = @((Get-Setting $original AddedBots).Split(';') -replace '\.bot$' | Select-Object -Unique)
+    foreach ($mode in 'Pressure','Pressure Never Miss','Pressure Shrink Never Miss') {
+        $edit = [ScenarioTweaker.Change]::new()
+        $edit.Pressure = $true; $edit.NeverMiss = $mode.Contains('Never Miss'); $edit.Shrink = $mode.Contains('Shrink')
+        $copy = $latin.GetString($scenario.Build('Test', $edit, $scenario.Targets))
+        $label = "$($scenario.Name) / $mode"
+        $expected = if ($edit.NeverMiss) { $slots -replace '^[^;]*','NeverMiss' } else { $slots }
+        Assert-Settings (Get-Profile $copy Character $player) @{ WeaponProfileNames=$expected } "$label player"
+        Assert-That ((Get-Profile $copy Weapon $gun) -ceq (Get-Profile $original Weapon $gun)) "$label keeps the original gun"
+        foreach ($shared in $scenario.Targets | Where-Object SharedWithPlayer) {
+            Assert-Settings (Get-Profile $copy Character "$($shared.Name) Target") @{ WeaponProfileNames='' } "$label split target"
+            if ($shared.Name -ne $player) {
+                $originalSlots = Get-Setting (Get-Profile $original Character $shared.Name) WeaponProfileNames
+                Assert-Settings (Get-Profile $copy Character $shared.Name) @{ WeaponProfileNames=$originalSlots } "$label alternate player"
+            }
+        }
+        $steps = @()
+        if ($edit.Shrink) {
+            $rotation = (Get-Setting $copy AddedBots).Split(';')[0] -replace '\.rot$',''
+            $steps = (Get-Setting (Get-Profile $copy 'Bot Rotation' $rotation) ProfileNames).Split(';')
+            Assert-That (($steps | Select-Object -Unique).Count -eq 10) "$label has ten distinct steps"
+        }
+        foreach ($name in $bots + $steps) {
+            $bot = Get-Profile $copy Bot $name
+            $target = Get-Setting $bot CharacterProfile
+            Assert-Settings (Get-Profile $copy Character $target) @{ WeaponProfileNames='' } "$label target $target"
+            $template = if ($name -in $steps) { $bots[0] } else { $name }
+            if ((Get-Profile $original Bot $template) -cmatch '(?m)^WeaponsProfileNames=') {
+                Assert-Settings $bot @{ WeaponsProfileNames='' } "$label bot $name"
+            } else {
+                Assert-That ($bot -cnotmatch '(?m)^WeaponsProfileNames=') "$label leaves absent bot weapon slots absent"
+            }
+        }
+    }
+    Write-Output "Checked Pressure with and without Never Miss and all ten Shrink steps on $($scenario.Name)"
+}
+$armed = "AddedBots=Twin.bot;Ball.bot$lf" + $sample.Replace($title,'Synthetic armed shared player').Replace('Name=Dot',"Name=Dot$($lf)WeaponProfileNames=Auto;BB Gun") + $lf + @'
+[Bot Profile]
+Name=Twin
+CharacterProfile=Pilot
+WeaponsProfileNames=BB Gun;Auto
+'@
+Assert-PressureCopies (Read-PracticeText $armed) $armed
+
 $modes = 'Vbr','Pressure','Adaptive','Shrink','Pokeball','Bardpill'
 foreach ($mode in $modes) {
     $edit = [ScenarioTweaker.Change]::new()
@@ -1123,8 +1182,9 @@ foreach ($mode in $modes) {
     Assert-That ($edit.HasStaticMode -and !$edit.IsNothing -and $static."Can$mode") "$mode is a standalone edit"
     Assert-ModeRefused $twoSpeeds $edit "moving $mode"
     $textOnly = $latin.GetString($sharedSource.Build('Split', $edit, [ScenarioTweaker.Target[]]@($dot)))
+    $botGun = if ($mode -eq 'Pressure') { '' } else { 'BB Gun' }
     Assert-That (!(Read-PracticeText $textOnly).Targets.SharedWithPlayer.Contains($true) -and
-        (Get-Setting (Get-Profile $textOnly Character 'Pilot Target') WeaponProfileNames) -ceq 'BB Gun') "$mode isolates the player even with the shared bot unticked"
+        (Get-Setting (Get-Profile $textOnly Character 'Pilot Target') WeaponProfileNames) -ceq $botGun) "$mode isolates the player even with the shared bot unticked"
     foreach ($combine in $false,$true) {
         $edit.NeverMiss = $combine
         if ($mode -eq 'Bardpill' -and $combine) {
@@ -1273,6 +1333,9 @@ foreach ($item in $list) {
         'Smoothsphere' { Assert-That (!$s.IsStaticClicking -and !$s.CanNeverMiss) 'moving real Smoothsphere' }
         '1wall6targets TE' { Assert-That (!$s.AlreadyPressure -and $s.CanPressure) 'unspawned target_250ms is ignored' }
         '1w1ts flick pressure' { Assert-That ($s.CanNeverMiss -and $s.Targets.Count -gt 1) 'real moving helper disabled for scoring' }
+        { $_ -in 'Tile Frenzy','1wall 6targets extra small','Gridshot Ultimate','rx 1w4ts vbr','rx 1w4ts vbr Varied','cA voxTSs smaller' } {
+            Assert-PressureCopies $s ($same -join $lf)
+        }
         { $_ -in 'Pokeball Frenzy Auto Wide Wall 4 Targets Small','Pokeball 1w4ts 30%' } {
             Assert-That ($s.AlreadyPokeball -and $s.HoldToFire -and $s.CanNeverMiss -and !$s.CanBardpill) "real automatic $($s.Name)"
         }
@@ -1311,6 +1374,10 @@ foreach ($item in $list) {
         $copyText = $latin.GetString($built)
         if ($s.AlreadyPressure -and ($same -match '^Name=Mutual Annihilation\r?$')) {
             Assert-That ((Get-Setting (Get-Profile $copyText Weapon 'Mutual Annihilation') Radius) -ceq '3.0') "expired targets spare the player in $($s.Name)"
+            if ($same -match '^Name=Balloon\r?$') {
+                $aim = (Get-Setting (Get-Profile $copyText Bot Balloon) AimingProfileNames).Split(';')[0]
+                Assert-Settings (Get-Profile $copyText Aim $aim) @{ ShootFOV='0.0' } "$($s.Name) keeps the balloon's firing angle at zero"
+            }
         }
         $fixed = '^(Time(limit|scale)|Score\w+|MultSqrtAcc)='
         Assert-That ((($same -match $fixed) -join $lf) -ceq ((($copyText -split $lf) -match $fixed) -join $lf)) "$($s.Name) preserves timer and scoring"

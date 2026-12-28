@@ -644,7 +644,7 @@ namespace ScenarioTweaker
             string problem =
                 change == null ? Wrong() :
                 picked.Count == 0 ? "Tick at least one target to change." :
-                change.IsNothing ? (current.CanNeverMiss ? "Move a slider, tick a value or turn on Never Miss." :
+                change.IsNothing ? (current.IsStaticClicking ? "Move a slider, tick a value, or pick a static mode." :
                     "Move a slider or tick a value to change something.") :
                 changes.Count > MostCopies ? "That would make " + changes.Count + " copies. The most at once is " + MostCopies + ", so untick a few." :
                 fresh.Count == 0 && several ? "You already have all of these copies." :
