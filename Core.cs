@@ -337,7 +337,7 @@ namespace ScenarioTweaker
             }
             IsStaticClicking = true;
             AlreadyVbr = vbr;
-            AlreadyPressure = pressure || BotWeapons(text, scoredCharacters).Any(w =>
+            AlreadyPressure = pressure || AbilityWeapons(text, scoredCharacters).Any(w =>
                 Same(Value(w, "Explosive"), "true") && Number(Value(w, "SelfDamageMultiplier"), 0) > 0);
             AlreadyAdaptive = Same(Value(head, "IsTargetSizeActive"), "true");
             AlreadyShrink = rotation;
@@ -366,13 +366,16 @@ namespace ScenarioTweaker
 
         static bool IsPressureTarget(List<string> moves)
         {
-            return moves.Count >= 2 && moves.Any(m => Number(Value(m, "MainVelocity"), 0) > 0) &&
-                moves.Any(m => Number(Value(m, "MainVelocity"), 0) < 0) &&
-                !moves.Any(m => Same(Value(m, "AIDamageReaction"), "true")) &&
-                moves.Any(m => Number(Value(m, "AIMinTargDist"), 0) > 0 || Number(Value(m, "AIMaxTargDist"), 0) > 0);
+            // PulseShot only approaches. Other Pressure targets can also retreat.
+            return moves.Any(m => Number(Value(m, "MainVelocity"), 0) > 0) && moves.All(m =>
+                Math.Abs(Number(Value(m, "MainVelocity"), 0)) > 0 &&
+                !Same(Value(m, "AIDamageReaction"), "true") &&
+                !Same(Value(m, "MainVelocitySetToMovementKeys"), "true") &&
+                Number(Value(m, "UpVelocity"), 0) == 0 &&
+                (Number(Value(m, "AIMinTargDist"), 0) > 0 || Number(Value(m, "AIMaxTargDist"), 0) > 0));
         }
 
-        static IEnumerable<string> BotWeapons(string body, HashSet<string> characters)
+        static IEnumerable<string> AbilityWeapons(string body, HashSet<string> characters)
         {
             var abilities = Names(Blocks(body, "Character").Where(c => characters.Contains(Value(c, "Name"))).SelectMany(Abilities));
             var weapons = Names(Blocks(body, "Weapon Ability").Where(a => abilities.Contains(Value(a, "Name")))
@@ -647,6 +650,101 @@ namespace ScenarioTweaker
             return body;
         }
 
+        // A bot can equip a weapon on either profile. One weapon can serve several different targets.
+        static Dictionary<string, double> HealthByContactWeapon(string body, List<string> bots, List<string> characters)
+        {
+            var contact = Names(Blocks(body, "Weapon").Where(w => Same(Value(w, "Explosive"), "true") &&
+                Same(Value(w, "ExplodesOnContactWithEnemy"), "true") && Number(Value(w, "SelfDamageMultiplier"), 0) > 0)
+                .Select(w => Value(w, "Name")));
+            var health = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (string character in characters)
+            {
+                string name = Value(character, "Name");
+                double hp = Number(Value(character, "MaxHealth"), 1);
+                var weapons = Entries(Value(character, "WeaponProfileNames")).Concat(bots
+                    .Where(b => Same(Value(b, "CharacterProfile"), name)).SelectMany(b => Entries(Value(b, "WeaponsProfileNames"))));
+                foreach (string weapon in weapons.Where(contact.Contains))
+                    if (!health.ContainsKey(weapon) || health[weapon] < hp) health[weapon] = hp;
+            }
+            return health;
+        }
+
+        static string ContactWeapons(string body, Dictionary<string, double> health, double playerHp,
+            HashSet<string> playerGuns, Dictionary<string, string> keep)
+        {
+            double maxChip = health.Values.Max() / 10;
+            double limit = maxChip >= playerHp * 0.5 ? playerHp * 0.1 : maxChip;
+            var used = ProfileNames(body, "Weapon");
+            return Edit(body, "Weapon", Names(health.Keys), weapon => {
+                string name = Value(weapon, "Name");
+                double hp = health[name];
+                // Base the multiplier on the damage the game will actually read after rounding.
+                double damage = Math.Round(Math.Min(hp / 10, limit), 5);
+                double multiplier = damage * 10 >= hp ? 10 : Math.Ceiling(hp / Math.Max(0.001, damage));
+                bool shared = playerGuns.Contains(name);
+                keep[name] = shared ? Unique(used, "Tweaker_Contact") : name;
+                string tuned = SetFields(weapon, new Dictionary<string, string> {
+                    { "Name", keep[name] }, { "DamagePerShot", "0.0" }, { "DamageAtCenter", Format(damage) },
+                    { "DamageAtEdge", Format(damage) }, { "SelfDamageMultiplier", Format(multiplier) }
+                });
+                return shared ? AppendProfile(weapon, tuned) : tuned;
+            });
+        }
+
+        static string KeepContactWeapons(string block, string key, Dictionary<string, string> keep)
+        {
+            string[] slots = Value(block, key).Split(';');
+            for (int i = 0; i < slots.Length; i++)
+                keep.TryGetValue(slots[i].Trim(), out slots[i]);
+            string weapons = slots.Any(s => s != null) ? string.Join(";", slots) : "";
+            return SetFields(block, new Dictionary<string, string> { { key, weapons } });
+        }
+
+        string NeverMissBots(string body, Dictionary<string, string> playerFields, out double splash)
+        {
+            var bots = Blocks(body, "Bot").ToList();
+            var allBots = Names(bots.Select(b => Value(b, "CharacterProfile")));
+            var active = bots.Where(b => scoredBots.Contains(Value(b, "Name"))).ToList();
+            var targets = Names(active.Select(b => Value(b, "CharacterProfile")));
+            var characters = Blocks(body, "Character").ToList();
+            var scored = characters.Where(c => targets.Contains(Value(c, "Name"))).ToList();
+            var players = Names(Entries(Value(Head(text), "PlayerCharacters")));
+            players.Add(playerName);
+            var playerCharacters = characters.Where(c => players.Contains(Value(c, "Name"))).ToList();
+            var melee = Names(scored.SelectMany(Abilities));
+            melee.ExceptWith(playerCharacters.SelectMany(Abilities));
+            body = Edit(body, "Melee Ability", melee, m => SetFields(m, new Dictionary<string, string> { { "HurtboxDamage", "0.0" } }));
+
+            // Even an unticked helper must survive the splash from a miss.
+            double minHp = characters.Where(c => allBots.Contains(Value(c, "Name")))
+                .Select(c => Number(Value(c, "MaxHealth"), 0)).Where(h => h > 0).DefaultIfEmpty(1).Min();
+            double playerHp = minHp >= 1 ? 1 : Math.Max(0.01, minHp * 0.5);
+            splash = minHp >= 1 ? 0.5 : Math.Max(0.005, minHp * 0.25);
+            var keep = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (AlreadyPressure)
+            {
+                var playerGuns = Names(playerCharacters.SelectMany(c => Entries(Value(c, "WeaponProfileNames"))));
+                playerGuns.UnionWith(AbilityWeapons(body, players).Select(w => Value(w, "Name")));
+                var dangerous = Names(AbilityWeapons(body, allBots).Where(w => !playerGuns.Contains(Value(w, "Name")) &&
+                    Same(Value(w, "Explosive"), "true") && Number(Value(w, "Radius"), 0) > 10).Select(w => Value(w, "Name")));
+                body = Edit(body, "Weapon", dangerous, w => SetFields(w, new Dictionary<string, string> { { "Radius", "3.0" } }));
+
+                var health = HealthByContactWeapon(body, active, scored);
+                if (health.Count > 0)
+                {
+                    playerHp = Math.Max(0.01, minHp * 8);
+                    splash = Math.Max(0.005, minHp * 0.9);
+                    playerFields["HealthRegenPerSec"] = Format(playerHp * 10);
+                    playerFields["HealthRegenDelay"] = "0.0";
+                    body = ContactWeapons(body, health, playerHp, playerGuns, keep);
+                }
+            }
+            playerFields["MaxHealth"] = Format(playerHp);
+            body = Edit(body, "Character", targets, c => KeepContactWeapons(c, "WeaponProfileNames", keep));
+            body = Edit(body, "Bot", scoredBots, b => KeepContactWeapons(b, "WeaponsProfileNames", keep));
+            return Edit(body, "Character", allBots, SyncHitbox);
+        }
+
         string PlayerWeapon(string body, Change change)
         {
             string name = Unique(ProfileNames(body, "Weapon"), change.NeverMiss ? "NeverMiss" :
@@ -672,20 +770,10 @@ namespace ScenarioTweaker
                 });
             if (change.NeverMiss)
             {
-                // Include every final bot, even unticked helpers and newly cloned rotation steps.
-                var bots = Names(Blocks(body, "Bot").Select(b => Value(b, "CharacterProfile")));
-                if (AlreadyPressure)
-                {
-                    var dangerous = Names(BotWeapons(body, bots).Where(w => !Same(Value(w, "Name"), weaponName) &&
-                        Same(Value(w, "Explosive"), "true") && Number(Value(w, "Radius"), 0) > 10).Select(w => Value(w, "Name")));
-                    body = Edit(body, "Weapon", dangerous, w => SetFields(w, new Dictionary<string, string> { { "Radius", "3.0" } }));
-                }
-                double minHp = Blocks(body, "Character").Where(b => bots.Contains(Value(b, "Name")))
-                    .Select(b => Number(Value(b, "MaxHealth"), 0)).Where(h => h > 0).DefaultIfEmpty(1).Min();
-                body = Edit(body, "Character", bots, SyncHitbox);
-                playerFields["MaxHealth"] = Format(minHp >= 1 ? 1 : Math.Max(0.01, minHp * 0.5));
+                double splash;
+                body = NeverMissBots(body, playerFields, out splash);
                 playerFields["InvinciblePlayer"] = playerFields["BlockSelfDamage"] = "false";
-                gun = NeverMissWeapon(gun, HoldToFire || change.Pokeball, minHp >= 1 ? 0.5 : Math.Max(0.005, minHp * 0.25));
+                gun = NeverMissWeapon(gun, HoldToFire || change.Pokeball, splash);
             }
             body = Edit(body, "Character", Names(new[] { playerName }), b => SetFields(b, playerFields));
             return AppendProfile(body, gun);
@@ -766,6 +854,8 @@ namespace ScenarioTweaker
                 if (change.Vbr) body = AddVbr(body, characters, change.Speed);
                 if (change.Pressure) body = AddPressure(body, characters);
             }
+            // Shrink copies the final equipment, health and matched hitboxes into each step.
+            if (change.Pokeball || change.Bardpill || change.NeverMiss) body = PlayerWeapon(body, change);
             if (change.Shrink) body = AddShrink(body, ref head);
             if (change.Adaptive)
                 head = SetFields(head, new Dictionary<string, string> {
@@ -774,7 +864,6 @@ namespace ScenarioTweaker
                     { "PerformanceTarget", "0.95" }, { "PerformanceThreshold", "0.01" }, { "AdjustmentRate", "0.05" },
                     { "AdjustmentInterval", "1.5" }
                 });
-            if (change.Pokeball || change.Bardpill || change.NeverMiss) body = PlayerWeapon(body, change);
             if (change.NeverMiss)
                 head = SetFields(head, new Dictionary<string, string> {
                     { "PlayerMaxLives", "1" }, { "InvinciblePlayer", "false" }

@@ -1022,8 +1022,8 @@ $splitCopy = Read-PracticeText $splitText
 $splitBot = Get-Profile $splitText Character 'Pilot Target'
 Assert-That ($splitCopy.AlreadyNeverMiss -and $splitCopy.Targets.Count -eq 2 -and !($splitCopy.Targets | Where-Object SharedWithPlayer) -and
     [regex]::Matches($splitText, '(?m)^CharacterProfile=Pilot Target\r?$').Count -eq 2 -and
-    (Get-Setting $splitBot WeaponProfileNames) -ceq 'BB Gun' -and (Get-Setting $splitBot BlockSelfDamage) -ceq 'true' -and
-    (Get-Setting $splitBot MaxHealth) -ceq '75.0') 'Never Miss alone redirects both references and keeps bot HP, weapon and protections'
+    $splitBot -cmatch '(?m)^WeaponProfileNames=\r?$' -and (Get-Setting $splitBot BlockSelfDamage) -ceq 'true' -and
+    (Get-Setting $splitBot MaxHealth) -ceq '75.0') 'Never Miss redirects both references and disarms the split bot while keeping HP and protections'
 Assert-Hitbox $splitBot 'unticked shared bot'
 Assert-That ((Get-Setting (Get-Profile $splitText Character Pilot) WeaponProfileNames) -ceq 'NeverMiss2' -and
     (Get-Setting (Get-Profile $splitText Weapon NeverMiss2) Type) -ceq 'Projectile' -and
@@ -1056,7 +1056,7 @@ function Assert-Settings($block, $expected, $label) {
     }
 }
 function Fixed-Settings($text) {
-    (($text -split '\r?\n') -match '^(Timelimit|Timescale|Score\w+|MultSqrtAcc)=') -join '|'
+    (($text -split '\r?\n') -match '^(Timelimit|Timescale|\w*TimeDilation\w*|Score\w+|MultSqrtAcc)=') -join '|'
 }
 $automatic = Read-PracticeText ($sample.Replace('Category=SemiAuto','Category=FullyAuto'))
 $automaticCopy = [ScenarioTweaker.Scenario]::new($automatic.Build('Auto', $never, $automatic.Targets))
@@ -1101,6 +1101,7 @@ AIDamageReaction=false
 [Movement Ability Profile]
 Name=Depart
 MainVelocity=-7500.0
+AIMaxTargDist=1000.0
 [Weapon Ability Profile]
 Name=Blow
 WeaponProfile=Mutual Annihilation
@@ -1116,9 +1117,12 @@ Explosive=true
 '@
 $approach = Read-PracticeText ($balloons.Replace('Blow.abilwep',''))
 Assert-That ($approach.AlreadyPressure -and $approach.CanNeverMiss -and !$approach.CanVbr -and !$approach.CanShrink) 'distance-gated movement alone identifies Pressure'
-foreach ($bad in $balloons.Replace('-7500','7500'), $balloons.Replace('2000.0','0.0'), $balloons.Replace('AIDamageReaction=false','AIDamageReaction=true'),
+Assert-That (Read-PracticeText ($balloons.Replace('-7500','7500').Replace('Blow.abilwep',''))).AlreadyPressure 'two forward moves are still distance-gated approaches'
+foreach ($bad in $balloons.Replace('=5000','=-5000'), $balloons.Replace('-7500','0'), $balloons.Replace('2000.0','0.0'),
+    $balloons.Replace('1000.0','0.0'), $balloons.Replace('AIDamageReaction=false','AIDamageReaction=true'),
+    $balloons.Replace('Name=Depart',"Name=Depart$($lf)UpVelocity=-0.1"), $balloons.Replace('Name=Approach',"Name=Approach$($lf)MainVelocitySetToMovementKeys=TRUE"),
     $balloons.Replace('Gravity=0.0','Gravity=1.0'), $balloons.Replace('MaxSpeed=0.0','MaxSpeed=0.1')) {
-    Assert-That (!(Read-PracticeText $bad).IsStaticClicking) 'Pressure rejects one-way, ungated, reactive, falling or moving targets'
+    Assert-That (!(Read-PracticeText $bad).IsStaticClicking) 'Pressure requires an approach and rejects any zero, ungated, reactive, vertical or key-driven move, gravity or speed'
 }
 $pressureSource = Read-PracticeText $balloons
 $safe = $latin.GetString($pressureSource.Build('Safe', $never, $pressureSource.Targets))
@@ -1126,6 +1130,151 @@ Assert-That ((Get-Setting (Get-Profile $safe Weapon 'Mutual Annihilation') Radiu
     (Get-Setting (Get-Profile $safe Weapon Unattached) Radius) -ceq '10000.0' -and
     (Get-Setting (Get-Profile $safe Weapon NeverMiss) Radius) -ceq '10000.0' -and
     (Fixed-Settings $safe) -ceq (Fixed-Settings $balloons)) 'only bot explosives are limited on Pressure with Never Miss'
+
+function Assert-Disarmed($copy, $label) {
+    $player = Get-Profile $copy Character (Get-Setting $copy PlayerProfile)
+    Assert-That ((Get-Setting $player WeaponProfileNames).Split(';')[0] -ceq 'NeverMiss') "$label keeps the player armed"
+    foreach ($name in (Get-Setting $copy AddedBots).Split(';') -replace '\.bot$' | Select-Object -Unique) {
+        $bot = Get-Profile $copy Bot $name
+        Assert-Settings $bot @{ WeaponsProfileNames='' } "$label / $name"
+        Assert-Settings (Get-Profile $copy Character (Get-Setting $bot CharacterProfile)) @{ WeaponProfileNames='' } "$label / $name"
+    }
+}
+
+function Assert-PulseShot($scenario, $original, $contact) {
+    Assert-That ($scenario.IsStaticClicking -and $scenario.AlreadyPressure -and $scenario.CanNeverMiss -and
+        !$scenario.CanVbr -and !$scenario.CanShrink -and !$scenario.CanPressure) "$($scenario.Name) accepts Never Miss as existing Pressure"
+    $playerName = Get-Setting $original PlayerProfile
+    $weaponName = (Get-Setting (Get-Profile $original Character $playerName) WeaponProfileNames).Split(';')[0]
+    $target = $scenario.Targets[0]
+    foreach ($hp in 1.0,0.2) {
+        $edit = [ScenarioTweaker.Change]::new()
+        $edit.NeverMiss = $true; $edit.Health = $hp
+        if ($hp -eq 0.2) { $edit.Size = 0.75 }
+        $label = "$($scenario.Name) / $($hp * 100)% HP"
+        $bytes = $scenario.Build('Pulse test', $edit, $scenario.Targets)
+        $copy = $latin.GetString($bytes)
+        $reload = [ScenarioTweaker.Scenario]::new($bytes)
+        Assert-That ($reload.AlreadyNeverMiss -and $reload.AlreadyPressure -and $reload.IsStaticClicking -and !$reload.CanNeverMiss -and
+            $reload.Damage -eq $scenario.Damage -and (Fixed-Settings $copy) -ceq (Fixed-Settings $original)) "$label reloads with intact scoring and timing"
+        $header = ($copy -split '(?m)^\[',2)[0]
+        Assert-Settings $header @{ PlayerMaxLives='1'; InvinciblePlayer='false' } "$label header"
+        $unchanged = '^(?!(?:Name|Description|PlayerMaxLives|InvinciblePlayer)=)\w+='
+        Assert-That ((($header -split '\r?\n' -match $unchanged) -join $lf) -ceq
+            (((($original -split '(?m)^\[',2)[0]) -split '\r?\n' -match $unchanged) -join $lf)) "$label keeps every other scenario setting"
+        $player = Get-Profile $copy Character $playerName
+        Assert-Settings $player @{ InvinciblePlayer='false'; BlockSelfDamage='false' } "$label player"
+        Assert-That ((Get-Setting $player WeaponProfileNames).Split(';')[0] -ceq 'NeverMiss' -and
+            (Get-Profile $copy Weapon $weaponName) -ceq (Get-Profile $original Weapon $weaponName)) "$label keeps original player gun"
+        $gun = Get-Profile $copy Weapon NeverMiss
+        Assert-Settings $gun @{ SelfDamageMultiplier='10.0'; ExplodesOnContactWithEnemy='false' } "$label miss"
+        $bot = Get-Profile $copy Character $target.Name
+        Assert-Hitbox $bot $label
+        $botHp = [double](Get-Setting $bot MaxHealth)
+        $playerHp = [double](Get-Setting $player MaxHealth)
+        $splash = [double](Get-Setting $gun DamageAtCenter)
+        Assert-That ($botHp -eq $target.Health * $hp -and $reload.Targets[0].Radius -eq $target.Radius * $edit.Size -and
+            $splash -eq [double](Get-Setting $gun DamageAtEdge) -and $splash -lt $botHp -and $splash * 10 -gt $playerHp) "$label one miss kills only the player"
+        if ($contact) {
+            $pop = Get-Profile $copy Weapon killa
+            $chip = [double](Get-Setting $pop DamageAtCenter)
+            Assert-Settings $pop @{ DamagePerShot='0.0'; SelfDamageMultiplier='10.0'; Explosive='true'; ExplodesOnContactWithEnemy='true' } "$label contact"
+            Assert-That ((Get-Setting $bot WeaponProfileNames).Split(';')[0] -eq 'killa' -and (Get-Setting $copy WeaponsProfileNames).Split(';')[0] -eq 'killa' -and
+                $chip -eq [double](Get-Setting $pop DamageAtEdge) -and $chip * 10 -ge $botHp -and $chip * 80 -eq $playerHp -and
+                $playerHp -eq $botHp * 8 -and $splash -eq $botHp * 0.9) "$label equipped balloon pops, 79 simultaneous contacts are survivable"
+            Assert-That ([double](Get-Setting $player HealthRegenPerSec) -eq $playerHp * 10 -and
+                (Get-Setting $player HealthRegenDelay) -ceq '0.0') "$label heals contact damage immediately"
+            Assert-That ((Get-Profile $copy 'Melee Ability' 'hurt thing') -ceq (Get-Profile $original 'Melee Ability' 'hurt thing')) "$label preserves player melee"
+        } else {
+            Assert-Settings (Get-Profile $copy 'Melee Ability' Melee) @{ HurtboxDamage='0.0' } "$label harmless melee"
+            Assert-Settings $bot @{ WeaponProfileNames='' } "$label disarmed target"
+        }
+    }
+    Write-Output "Checked $($scenario.Name) as Pressure with Never Miss at 100% and 20% HP, including resized hitboxes"
+}
+
+$pulse = "AddedBots=Ball.bot$($lf)ScoreLossPerDamageTaken=2.0$($lf)IsTimeDilationActive=true$($lf)TimeDilationBaseMultiplier=1.25$lf" +
+    $sample.Replace('Spark.abilwep','Approach.abilmov').Replace('Name=Pilot',"Name=Pilot$($lf)AbilityProfileNames=hurt thing.abilmelee") + $lf + @'
+[Movement Ability Profile]
+Name=Approach
+MainVelocity=2500.0
+MainVelocitySetToMovementKeys=false
+UpVelocity=0.0
+AIMinTargDist=2000.0
+AIDamageReaction=false
+[Melee Ability Profile]
+Name=hurt thing
+HurtboxDamage=99.0
+'@
+$popSource = $pulse.Replace($title,'Synthetic contact').Replace('MaxHealth=1.0','MaxHealth=50.0').Replace('Name=Dot',"Name=Dot$($lf)WeaponProfileNames=killa;;;;;;;").Replace('Name=Ball',"Name=Ball$($lf)WeaponsProfileNames=killa;;;;;;;") + $lf + @'
+[Weapon Profile]
+Name=killa
+Explosive=true
+ExplodesOnContactWithEnemy=true
+SelfDamageMultiplier=10.0
+DamagePerShot=25.0
+DamageAtCenter=100.0
+DamageAtEdge=100.0
+'@
+$meleeSource = $pulse.Replace($title,'Synthetic melee').Replace('Approach.abilmov','Approach.abilmov;Melee.abilmelee').Replace('AIMinTargDist','AIMaxTargDist') + $lf + @'
+[Melee Ability Profile]
+Name=Melee
+HurtboxDamage=1.0
+'@
+Assert-PulseShot (Read-PracticeText $popSource) $popSource $true
+Assert-PulseShot (Read-PracticeText $meleeSource) $meleeSource $false
+foreach ($invalid in 'MainVelocity=-1','MainVelocity=0','MainVelocitySetToMovementKeys=true','UpVelocity=1','AIMinTargDist=0','AIDamageReaction=true') {
+    $bad = Read-PracticeText ($pulse -replace ("(?m)^" + $invalid.Split('=')[0] + "=[^\r\n]*"),$invalid)
+    Assert-That (!$bad.IsStaticClicking -and !$bad.CanNeverMiss) "reject single move with $invalid"
+}
+foreach ($key in 'WeaponProfileNames','WeaponsProfileNames') {
+    $single = Read-PracticeText ($popSource.Replace("$key=killa;;;;;;;", "$key="))
+    $oneSlot = $latin.GetString($single.Build('Single', $never, $single.Targets))
+    Assert-Settings (Get-Profile $oneSlot Weapon killa) @{ DamageAtCenter='5.0'; DamagePerShot='0.0' } "contact without $key"
+    Assert-That ([regex]::Matches($oneSlot, '(?m)^Weapons?ProfileNames=killa;').Count -eq 1) "no extra contact slot without $key"
+}
+foreach ($ordinary in $popSource.Replace('Explosive=true','Explosive=false'), $popSource.Replace('ExplodesOnContactWithEnemy=true','ExplodesOnContactWithEnemy=false'),
+    $popSource.Replace('SelfDamageMultiplier=10.0','SelfDamageMultiplier=0.0'), $popSource.Replace('Approach.abilmov','')) {
+    $source = Read-PracticeText $ordinary
+    $disarmed = $latin.GetString($source.Build('Ordinary', $never, $source.Targets))
+    Assert-Disarmed $disarmed 'ordinary gun'
+    Assert-That ((Get-Profile $disarmed Weapon killa) -ceq (Get-Profile $ordinary Weapon killa)) 'ordinary gun is unequipped without changing its damage'
+    Assert-Settings (Get-Profile $disarmed Character Pilot) @{ MaxHealth='1.0' } 'ordinary Never Miss player'
+}
+
+# Separate the player's gun from a bot override and a character slot sharing it at different HP.
+$mixed = $popSource.Replace('AddedBots=Ball.bot','AddedBots=Ball.bot;Large.bot').Replace('BB Gun;;;;;;;','killa;BB Gun').Replace('WeaponProfileNames=killa;;;;;;;','WeaponProfileNames=Auto') + $lf + @'
+[Bot Profile]
+Name=Large
+CharacterProfile=Large
+[Character Profile]
+Name=Large
+MaxHealth=100.0
+MainBBRadius=10.0
+WeaponProfileNames=killa;Auto
+AbilityProfileNames=hurt thing.abilmelee
+[Bot Profile]
+Name=Unused
+CharacterProfile=Tiny
+WeaponsProfileNames=Auto
+[Character Profile]
+Name=Tiny
+MaxHealth=0.01
+MainBBRadius=1.0
+WeaponProfileNames=Auto
+'@
+$mixedSource = Read-PracticeText $mixed
+$mixedCopy = $latin.GetString($mixedSource.Build('Mixed', $never, $mixedSource.Targets))
+$botGun = (Get-Setting (Get-Profile $mixedCopy Bot Ball) WeaponsProfileNames).Split(';')[0]
+Assert-That ($botGun -and $botGun -ne 'killa' -and (Get-Profile $mixedCopy Weapon killa) -ceq (Get-Profile $mixed Weapon killa) -and
+    (Get-Profile $mixedCopy 'Melee Ability' 'hurt thing') -ceq (Get-Profile $mixed 'Melee Ability' 'hurt thing')) 'shared weapon cloned and player melee unchanged'
+Assert-Settings (Get-Profile $mixedCopy Weapon $botGun) @{ DamageAtCenter='0.008'; DamageAtEdge='0.008'; SelfDamageMultiplier='12500.0'; DamagePerShot='0.0' } 'strongest balloon pops despite weak helper'
+Assert-Settings (Get-Profile $mixedCopy Character Large) @{ WeaponProfileNames="$botGun;" } 'only the cloned contact weapon remains'
+Assert-Settings (Get-Profile $mixedCopy Character Dot) @{ WeaponProfileNames='' } 'bot override keeps contact, strips stray gun'
+Assert-Settings (Get-Profile $mixedCopy Character Pilot) @{ MaxHealth='0.08'; WeaponProfileNames='NeverMiss;BB Gun'; HealthRegenPerSec='0.8' } 'weak helper sets player health'
+Assert-Settings (Get-Profile $mixedCopy Weapon NeverMiss) @{ DamageAtCenter='0.009'; DamageAtEdge='0.009' } 'weak helper survives splash'
+Assert-Settings (Get-Profile $mixedCopy Bot Unused) @{ WeaponsProfileNames='Auto' } 'unspawned bot keeps equipment'
+Assert-Settings (Get-Profile $mixedCopy Character Tiny) @{ WeaponProfileNames='Auto' } 'unspawned character keeps equipment'
 
 function Assert-PressureCopies($scenario, $original) {
     $player = Get-Setting $original PlayerProfile
@@ -1158,7 +1307,7 @@ function Assert-PressureCopies($scenario, $original) {
             $target = Get-Setting $bot CharacterProfile
             Assert-Settings (Get-Profile $copy Character $target) @{ WeaponProfileNames='' } "$label target $target"
             $template = if ($name -in $steps) { $bots[0] } else { $name }
-            if ((Get-Profile $original Bot $template) -cmatch '(?m)^WeaponsProfileNames=') {
+            if ($edit.NeverMiss -or (Get-Profile $original Bot $template) -cmatch '(?m)^WeaponsProfileNames=') {
                 Assert-Settings $bot @{ WeaponsProfileNames='' } "$label bot $name"
             } else {
                 Assert-That ($bot -cnotmatch '(?m)^WeaponsProfileNames=') "$label leaves absent bot weapon slots absent"
@@ -1173,7 +1322,9 @@ Name=Twin
 CharacterProfile=Pilot
 WeaponsProfileNames=BB Gun;Auto
 '@
-Assert-PressureCopies (Read-PracticeText $armed) $armed
+$armedSource = Read-PracticeText $armed
+Assert-PressureCopies $armedSource $armed
+Assert-Disarmed ($latin.GetString($armedSource.Build('Shared', $never, $armedSource.Targets))) 'SharedWithPlayer'
 
 $modes = 'Vbr','Pressure','Adaptive','Shrink','Pokeball','Bardpill'
 foreach ($mode in $modes) {
@@ -1333,6 +1484,9 @@ foreach ($item in $list) {
         'Smoothsphere' { Assert-That (!$s.IsStaticClicking -and !$s.CanNeverMiss) 'moving real Smoothsphere' }
         '1wall6targets TE' { Assert-That (!$s.AlreadyPressure -and $s.CanPressure) 'unspawned target_250ms is ignored' }
         '1w1ts flick pressure' { Assert-That ($s.CanNeverMiss -and $s.Targets.Count -gt 1) 'real moving helper disabled for scoring' }
+        { $_ -in 'VT PulseShot Valorant','VT PulseShot Valorant 20% Bigger','VT PulseShot Valorant Faster','1w2ts PulseShot','PulseShot Valorant Adapt' } {
+            Assert-PulseShot $s ($same -join $lf) ($s.Name -ne 'PulseShot Valorant Adapt')
+        }
         { $_ -in 'Tile Frenzy','1wall 6targets extra small','Gridshot Ultimate','rx 1w4ts vbr','rx 1w4ts vbr Varied','cA voxTSs smaller' } {
             Assert-PressureCopies $s ($same -join $lf)
         }
@@ -1348,7 +1502,7 @@ foreach ($item in $list) {
         { $_ -in '1w4t shrink','6 Sphere Hipfire Shrink' } { Assert-That ($s.AlreadyShrink -and !$s.CanShrink -and $s.CanNeverMiss) "real rotation $($s.Name)" }
         'ww3t Voltaic Bardpill 50% smaller' { Assert-That ($s.AlreadyBardpill -and !$s.CanBardpill -and $s.CanNeverMiss) 'real Bardpill' }
         'Valorant Fourshot Adaptive Medium' { Assert-That ($s.AlreadyAdaptive -and !$s.CanAdaptive -and $s.CanNeverMiss) 'real Adaptive' }
-        { $_ -match 'Pasu|Deadlock Overhead|mccoyfrozentrack|Reactive Flick|Skeet Tracking' } {
+        { $_ -match 'Pasu|Deadlock Overhead|mccoyfrozentrack|Reactive Flick|Skeet Tracking|Piano Tiles|^Controlsphere$' } {
             Assert-That (!$s.IsStaticClicking -and !$s.CanNeverMiss) "reject moving $($s.Name)"
         }
     }
@@ -1372,6 +1526,10 @@ foreach ($item in $list) {
         Assert-That ($again.IsStaticClicking -and $again.HoldToFire -eq $s.HoldToFire -and $again.AlreadyNeverMiss -and !$again.CanNeverMiss -and $again.MadeByTweaker -and $again.Damage -eq $s.Damage -and
             $again.ShotGap -eq $s.ShotGap) "$($s.Name) keeps damage and timing, reloads as Never Miss"
         $copyText = $latin.GetString($built)
+        if ($s.Name -in 'Gridshot Ultimate','fuglaaPressure','Tile Frenzy','Pressure Aiming - 7 Targets','Pressure Aiming - 10 Targets') {
+            Assert-Disarmed $copyText $s.Name
+            Write-Output "Checked standalone Never Miss disarms bots in $($s.Name)"
+        }
         if ($s.AlreadyPressure -and ($same -match '^Name=Mutual Annihilation\r?$')) {
             Assert-That ((Get-Setting (Get-Profile $copyText Weapon 'Mutual Annihilation') Radius) -ceq '3.0') "expired targets spare the player in $($s.Name)"
             if ($same -match '^Name=Balloon\r?$') {
