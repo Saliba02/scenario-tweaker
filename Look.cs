@@ -65,11 +65,11 @@ namespace ScenarioTweaker
             var labels = new List<string>();
             while (true)
             {
-                Match miss = Regex.Match(name, @" +Never Miss$");
-                if (miss.Index > 0)
+                Match mode = Regex.Match(name, @" +(VBR|Pressure|Adaptive|Shrink|Pokeball|Bardpill|Never Miss)$");
+                if (mode.Index > 0)
                 {
-                    labels.Insert(0, "NEVER MISS");
-                    name = name.Substring(0, miss.Index);
+                    labels.Insert(0, mode.Groups[1].Value.ToUpperInvariant());
+                    name = name.Substring(0, mode.Index);
                     continue;
                 }
                 Match token = Regex.Match(name, @" +([0-9]+(?:\.[0-9]+)?)% (Bigger|Smaller|Faster|Slower|HP|Regen)$");

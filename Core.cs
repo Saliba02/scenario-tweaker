@@ -65,8 +65,28 @@ namespace ScenarioTweaker
     {
         public double Size = 1, Speed = 1, Health = 1;
         public double Regen = -1;   // share of full health healed each second; below zero leaves it alone
-        public bool NeverMiss;
-        public bool IsNothing { get { return Size == 1 && Speed == 1 && Health == 1 && Regen < 0 && !NeverMiss; } }
+        public bool NeverMiss, Vbr, Pressure, Adaptive, Shrink, Pokeball, Bardpill;
+        public bool HasStaticMode { get { return NeverMiss || Vbr || Pressure || Adaptive || Shrink || Pokeball || Bardpill; } }
+        public bool IsNothing { get { return Size == 1 && Speed == 1 && Health == 1 && Regen < 0 && !HasStaticMode; } }
+
+        internal Change WithHealth(double health, double regen)
+        {
+            var copy = (Change)MemberwiseClone();
+            copy.Health = health;
+            copy.Regen = regen;
+            return copy;
+        }
+
+        internal IEnumerable<string> Modes()
+        {
+            if (Vbr) yield return "VBR";
+            if (Pressure) yield return "Pressure";
+            if (Adaptive) yield return "Adaptive";
+            if (Shrink) yield return "Shrink";
+            if (Pokeball) yield return "Pokeball";
+            if (Bardpill) yield return "Bardpill";
+            if (NeverMiss) yield return "Never Miss";
+        }
     }
 
     public class Scenario
@@ -101,7 +121,23 @@ namespace ScenarioTweaker
         public bool CanKill { get; private set; }
         public bool IsStaticClicking { get; private set; }
         public bool AlreadyNeverMiss { get; private set; }
+        public bool AlreadyVbr { get; private set; }
+        public bool AlreadyPressure { get; private set; }
+        public bool AlreadyAdaptive { get; private set; }
+        public bool AlreadyShrink { get; private set; }
+        public bool AlreadyPokeball { get { return IsStaticClicking && HoldToFire; } }
+        public bool AlreadyBardpill { get; private set; }
         public bool CanNeverMiss { get { return IsStaticClicking && !AlreadyNeverMiss; } }
+        public bool CanVbr { get { return IsStaticClicking && !AlreadyVbr && !AlreadyPressure; } }
+        public bool CanPressure { get { return IsStaticClicking && !AlreadyPressure; } }
+        public bool CanAdaptive { get { return IsStaticClicking && !AlreadyAdaptive; } }
+        public bool CanShrink { get { return IsStaticClicking && !AlreadyShrink && !AlreadyPressure && primaryBot != null; } }
+        public bool CanPokeball { get { return IsStaticClicking && !AlreadyPokeball; } }
+        public bool CanBardpill { get { return IsStaticClicking && !AlreadyBardpill && !AlreadyPokeball && !AlreadyNeverMiss; } }
+
+        HashSet<string> scoredBots, scoredCharacters;
+        string primaryBot;
+        internal double PokeballDamage { get; private set; }
 
         // The player's main weapon. Damage is 0 when the scenario doesn't say.
         public double Damage { get; private set; }
@@ -231,16 +267,117 @@ namespace ScenarioTweaker
                 Number(Value(weapon, "SelfDamageMultiplier"), 0) > 0 &&
                 (Number(Value(weapon, "DamageAtCenter"), 0) > 0 || Number(Value(weapon, "DamageAtEdge"), 0) > 0);
 
-            // Check the default bot selection once, before the editor can untick a moving target.
-            if (!CanKill || HoldToFire || shots != 1 || !Targets.Any(t => t.Selected)) return;
-            var movement = new HashSet<string>(Sections("Movement Ability Profile", text).Cast<Match>()
-                .Select(m => Value(m.Value, "Name")), StringComparer.OrdinalIgnoreCase);
-            foreach (Target t in Targets.Where(t => t.Selected))
+            if (CanKill && Number(Value(weapon, "ShotsPerClick"), 1) == 1) ReadStaticModes(head, weapon);
+        }
+
+        static IEnumerable<string> Blocks(string source, string type)
+        {
+            return Sections(type + " Profile", source).Cast<Match>().Select(m => m.Value);
+        }
+
+        static IEnumerable<string> Entries(string value)
+        {
+            return value.Split(';').Select(s => s.Trim()).Where(s => s.Length > 0);
+        }
+
+        static string BotName(string entry) { return Regex.Replace(entry.Trim(), @"(?i)\.bot$", ""); }
+
+        static HashSet<string> Names(IEnumerable<string> names)
+        {
+            return new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        }
+
+        // Spawn slots can point to bots or rotations. The editor still lists every character,
+        // including unspawned templates and helpers, independently of this classification.
+        void ReadStaticModes(string head, string weapon)
+        {
+            var slots = Entries(Value(head, "AddedBots")).ToList();
+            var active = Names(new string[0]);
+            bool rotation = false;
+            foreach (string entry in slots.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!entry.EndsWith(".rot", StringComparison.OrdinalIgnoreCase)) active.Add(BotName(entry));
+                else
+                {
+                    var rot = Profile(text, "Bot Rotation Profile", entry.Substring(0, entry.Length - 4));
+                    if (!rot.Success) continue;
+                    rotation = true;
+                    active.UnionWith(Entries(Value(rot.Value, "ProfileNames")).Select(BotName));
+                }
+            }
+            var real = Targets.Where(t => t.IsBot && t.Radius > 1).ToList();
+            if (real.Count == 0) return;
+            Func<Target, string> character = t => Value(text.Substring(t.Start, t.Length), "Name");
+            var realNames = Names(real.Select(character));
+            var bots = Blocks(text, "Bot").Where(b => (slots.Count == 0 || active.Contains(Value(b, "Name"))) &&
+                !Same(Value(b, "DisableScoring"), "true") && realNames.Contains(Value(b, "CharacterProfile"))).ToList();
+            scoredBots = Names(bots.Select(b => Value(b, "Name")));
+            scoredCharacters = Names(bots.Select(b => Value(b, "CharacterProfile")));
+            if (scoredCharacters.Count == 0) scoredCharacters = realNames;
+            var targets = real.Where(t => scoredCharacters.Contains(character(t))).ToList();
+            var movement = Blocks(text, "Movement Ability").ToList();
+            bool vbr = false, pressure = false;
+            foreach (Target t in targets)
             {
                 string block = text.Substring(t.Start, t.Length);
-                if (t.Speed != 0 || Number(Value(block, "Gravity"), 0) != 0 || movement.Overlaps(Abilities(block))) return;
+                if (Number(Value(block, "Gravity"), 0) != 0) return;
+                var attached = Names(Abilities(block));
+                var moves = movement.Where(m => attached.Contains(Value(m, "Name"))).ToList();
+                if (moves.Count > 0)
+                {
+                    if (t.Speed != 0 || !IsPressureTarget(moves)) return;
+                    pressure = true;
+                }
+                else if (t.Speed != 0)
+                {
+                    string name = character(t);
+                    if (!IsVbrTarget(t.Speed, bots.Where(b => Same(Value(b, "CharacterProfile"), name)))) return;
+                    vbr = true;
+                }
             }
             IsStaticClicking = true;
+            AlreadyVbr = vbr;
+            AlreadyPressure = pressure || BotWeapons(text, scoredCharacters).Any(w =>
+                Same(Value(w, "Explosive"), "true") && Number(Value(w, "SelfDamageMultiplier"), 0) > 0);
+            AlreadyAdaptive = Same(Value(head, "IsTargetSizeActive"), "true");
+            AlreadyShrink = rotation;
+            double magazine = Number(Value(weapon, "MagazineMax"), 0);
+            AlreadyBardpill = magazine > 0 && magazine <= 4 && Number(Value(weapon, "ReloadTimeFromEmpty"), 0) >= 3 &&
+                Number(Value(weapon, "AmmoReloadedOnKill"), 0) > 0;
+            primaryBot = slots.Count == 0 ? bots.Select(b => Value(b, "Name")).FirstOrDefault(n => n.Length > 0) :
+                slots.Select(BotName).FirstOrDefault(scoredBots.Contains);
+            double baseHp = targets.Select(t => t.Health).Where(h => h > 0).DefaultIfEmpty(1).Min();
+            PokeballDamage = Math.Round(Math.Max(0.001, baseHp / 5), 5);
+        }
+
+        bool IsVbrTarget(double speed, IEnumerable<string> bots)
+        {
+            if (speed <= 0 || speed > 150) return false;
+            var dodges = Names(bots.SelectMany(b => Entries(Value(b, "DodgeProfileNames"))));
+            if (dodges.Count == 0) return false;
+            foreach (string name in dodges)
+            {
+                string dodge = Profile(text, "Dodge Profile", name).Value;
+                double delay = Number(Value(dodge, "MaxLRTimeChange"), 0);
+                if (!Same(Value(dodge, "ToggleLeftRight"), "true") || delay <= 0 || delay > 0.25) return false;
+            }
+            return true;
+        }
+
+        static bool IsPressureTarget(List<string> moves)
+        {
+            return moves.Count >= 2 && moves.Any(m => Number(Value(m, "MainVelocity"), 0) > 0) &&
+                moves.Any(m => Number(Value(m, "MainVelocity"), 0) < 0) &&
+                !moves.Any(m => Same(Value(m, "AIDamageReaction"), "true")) &&
+                moves.Any(m => Number(Value(m, "AIMinTargDist"), 0) > 0 || Number(Value(m, "AIMaxTargDist"), 0) > 0);
+        }
+
+        static IEnumerable<string> BotWeapons(string body, HashSet<string> characters)
+        {
+            var abilities = Names(Blocks(body, "Character").Where(c => characters.Contains(Value(c, "Name"))).SelectMany(Abilities));
+            var weapons = Names(Blocks(body, "Weapon Ability").Where(a => abilities.Contains(Value(a, "Name")))
+                .Select(a => Value(a, "WeaponProfile")));
+            return Blocks(body, "Weapon").Where(w => weapons.Contains(Value(w, "Name")));
         }
 
         static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
@@ -377,29 +514,183 @@ namespace ScenarioTweaker
             return SetFields(block, fields);
         }
 
-        string NeverMissBody(string body, double minBotHp)
+        static string Unique(HashSet<string> used, string stem)
         {
-            double playerHp = minBotHp >= 1 ? 1 : Math.Max(0.01, minBotHp * 0.5);
-            double splash = minBotHp >= 1 ? 0.5 : Math.Max(0.005, minBotHp * 0.25);
-            var names = new HashSet<string>(Sections("Weapon Profile", body).Cast<Match>()
-                .Select(m => Value(m.Value, "Name")), StringComparer.OrdinalIgnoreCase);
-            string name = "NeverMiss";
-            for (int i = 2; names.Contains(name); i++) name = "NeverMiss" + i.ToString(Inv);
+            string name = stem;
+            for (int i = 2; !used.Add(name); i++) name = stem + i.ToString(Inv);
+            return name;
+        }
 
+        static HashSet<string> ProfileNames(string body, string type)
+        {
+            return Names(Blocks(body, type).Select(b => Value(b, "Name")));
+        }
+
+        static string Edit(string body, string type, HashSet<string> names, Func<string, string> edit)
+        {
+            return Regex.Replace(body, @"(?ms)^\[" + type + @" Profile\]\r?\n.*?(?=^\[|\z)", m =>
+                names.Contains(Value(m.Value, "Name")) ? edit(m.Value) : m.Value);
+        }
+
+        static string AddProfile(string body, string type, string name, params string[] settings)
+        {
+            string nl = body.Contains("\r\n") ? "\r\n" : "\n";
+            return AppendProfile(body, "[" + type + " Profile]" + nl + "Name=" + name + nl + string.Join(nl, settings) + nl);
+        }
+
+        string AddVbr(string body, HashSet<string> characters, double speed)
+        {
+            string dodge = Unique(ProfileNames(body, "Dodge"), "Tweaker_VBR");
+            body = AddProfile(body, "Dodge", dodge,
+                "MaxTargetDistance=100000.0", "MinTargetDistance=100000.0", "ToggleLeftRight=true", "ToggleForwardBack=false",
+                "MinLRTimeChange=0.125", "MaxLRTimeChange=0.125", "MinFBTimeChange=0.05", "MaxFBTimeChange=0.1",
+                "DamageReactionChangesDirection=false", "DamageReactionChanceToIgnore=0.5",
+                "DamageReactionMinimumDelay=0.125", "DamageReactionMaximumDelay=0.25", "DamageReactionCooldown=1.0",
+                "DamageReactionThreshold=0.0", "DamageReactionResetTimer=0.1", "JumpFrequency=0.5",
+                "CrouchInAirFrequency=0.0", "CrouchOnGroundFrequency=0.0", "TargetStrafeOverride=Ignore",
+                "TargetStrafeMinDelay=0.125", "TargetStrafeMaxDelay=0.25", "MinProfileChangeTime=0.0",
+                "MaxProfileChangeTime=0.0", "MinCrouchTime=0.3", "MaxCrouchTime=0.6", "MinJumpTime=0.3",
+                "MaxJumpTime=0.6", "AlterateJumpCrouchInput=true", "ToggleUpDownMinTime=0.125", "ToggleUpDownMaxTime=0.125",
+                "UpDownSwapPauseMinTime=0.125", "UpDownSwapPauseMaxTime=0.125", "LeftStrafeTimeMult=1.0",
+                "RightStrafeTimeMult=1.0", "StrafeSwapMinPause=0.0", "StrafeSwapMaxPause=0.0", "BlockedMovementPercent=0.5",
+                "BlockedMovementReactionMin=0.125", "BlockedMovementReactionMax=0.2", "WaypointLogic=Ignore",
+                "WaypointTurnRate=200.0", "MinTimeBeforeShot=0.15", "MaxTimeBeforeShot=0.25", "IgnoreShotChance=0.0",
+                "ForwardTimeMult=1.0", "BackTimeMult=1.0", "DamageReactionChangesFB=false", "CooldownTime=0.0",
+                "DamageReactionTriggersProfileChange=false", "LOSReactType=None", "LOSReactInitMin=0.175",
+                "LOSReactInitMax=0.25", "LOSReactChanceIgnore=0.0", "LOSReactCooldownTime=1.0", "LOSReactDurationMin=1.0",
+                "LOSReactDurationMax=1.0", "LOSReactKillBot=false", "LOSReactKillBotTimerMin=0.5",
+                "LOSReactKillBotTimerMax=0.75", "InitialForwardMovementState=Forward", "InitialRightMovementState=Random",
+                "CounterStrafeOnCollision=false");
+            string velocity = Format(105 * speed);
+            body = Edit(body, "Character", characters, b => SetFields(b, new Dictionary<string, string> {
+                { "MaxSpeed", velocity }, { "FlightVelocityUp", velocity }, { "FlightVelocityDown", velocity },
+                { "Acceleration", "1600.0" }, { "FlightAccelUp", "1600.0" }, { "FlightAccelDown", "1600.0" },
+                { "Friction", "64.0" }, { "BrakingFrictionFactor", "32.0" }, { "BrakingDeceleration", "0.0" },
+                { "Gravity", "0.0" }, { "AirControl", "1.0" }, { "IsFlyer", "true" }, { "FlightObeysPitch", "false" },
+                { "IsFlyUpOnJumpAndCrouch", "false" }, { "ClampVelocityToInputSpeed", "true" },
+                { "BounceOffWalls", "false" }, { "DragCoefficient", "10.0" }
+            }));
+            return Edit(body, "Bot", scoredBots, b => SetFields(b, new Dictionary<string, string> {
+                { "DodgeProfileNames", dodge }, { "DodgeProfileWeights", "1.0" }, { "NoDodging", "false" }
+            }));
+        }
+
+        string AddPressure(string body, HashSet<string> characters)
+        {
+            string weapon = Unique(ProfileNames(body, "Weapon"), "Tweaker_Pressure_650ms");
+            string ability = Unique(ProfileNames(body, "Weapon Ability"), "Tweaker_Pressure");
+            double maxHp = Blocks(body, "Character").Where(b => characters.Contains(Value(b, "Name")))
+                .Max(b => Number(Value(b, "MaxHealth"), 0));
+            string damage = Format(Math.Max(10, maxHp * 2));
+            body = AddProfile(body, "Weapon", weapon,
+                "Type=Projectile", "Category=SemiAuto", "ShotsPerClick=1", "DamagePerShot=0.0", "TimeBetweenShots=1.0",
+                "MuzzleVelocityMin=X=0.100 Y=0.000 Z=0.000", "MuzzleVelocityMax=X=0.100 Y=0.000 Z=0.000",
+                "OriginOffset=X=0.000 Y=0.000 Z=0.000", "MaxTravelTime=1.0", "GravityScale=0.0", "MagazineMax=0",
+                "AmmoPerShot=1", "Explosive=true", "Radius=3.0", "DamageAtCenter=" + damage, "DamageAtEdge=" + damage,
+                "SelfDamageMultiplier=1.0", "ExplodesOnContactWithEnemy=false", "DelayAfterEnemyContact=0.0",
+                "ExplodesOnContactWithWorld=false", "DelayAfterWorldContact=0.0", "ExplodesOnNextAttack=false",
+                "DelayAfterSpawn=0.65", "BlockedByWorld=false", "BounceOffWorld=false", "ProjectileEnemyHitRadius=0.1",
+                "ProjectileWorldHitRadius=0.0", "DelayBeforeShot=0.0", "KnockbackFactor=0.0");
+            body = AddProfile(body, "Weapon Ability", ability,
+                "MaxCharges=1.0", "ChargesOnSpawn=1.0", "ChargeTimer=60.0", "ChargesRefundedOnKill=0.0",
+                "DelayAfterUse=0.0", "FullyAuto=true", "WeaponProfile=" + weapon, "BlockAttackTimer=0.0",
+                "AbilityBlockedWhenAttacking=false", "AmmoPerShot=0", "AIUseInCombat=true", "AIUseOutOfCombat=true",
+                "AIUseOnGround=true", "AIUseInAir=true", "AIReuseTimer=0.01", "AIMinSelfHealth=0.0",
+                "AIMaxSelfHealth=100.0", "AIMinTargHealth=0.0", "AIMaxTargHealth=100.0", "AIMinTargDist=0.0",
+                "AIMaxTargDist=900000.0", "AIMaxTargFOV=360.0", "AIDamageReaction=false");
+            body = Edit(body, "Character", characters, b => SetFields(b, new Dictionary<string, string> {
+                { "BlockSelfDamage", "false" },
+                { "AbilityProfileNames", string.Join(";", Entries(Value(b, "AbilityProfileNames")).Concat(new[] { ability + ".abilwep" })) }
+            }));
+            return Edit(body, "Bot", scoredBots, b => SetFields(b, new Dictionary<string, string> {
+                { "UseWeapons", "true" }, { "NoAiming", "false" }, { "UseAbilityFrequency", "1.0" },
+                { "UseAbilityFreqMinTime", "0.0" }, { "UseAbilityFreqMaxTime", "0.0" }
+            }));
+        }
+
+        string AddShrink(string body, ref string head)
+        {
+            string bot = Profile(body, "Bot Profile", primaryBot).Value;
+            string character = Profile(body, "Character Profile", Value(bot, "CharacterProfile")).Value;
+            string rotation = Unique(ProfileNames(body, "Bot Rotation"), "Tweaker_Shrink");
+            var botNames = ProfileNames(body, "Bot");
+            var characterNames = ProfileNames(body, "Character");
+            var steps = new List<string>();
+            double[] factors = { 1.30, 1.20, 1.10, 1.00, 0.90, 0.82, 0.74, 0.66, 0.58, 0.50 };
+            foreach (double factor in factors)
+            {
+                string suffix = "_S" + (steps.Count + 1).ToString(Inv);
+                string target = Unique(characterNames, Value(character, "Name") + suffix);
+                string step = Unique(botNames, Value(bot, "Name") + suffix);
+                body = AppendProfile(body, SetFields(Scale(character, SizeKeys, factor),
+                    new Dictionary<string, string> { { "Name", target } }));
+                body = AppendProfile(body, SetFields(bot, new Dictionary<string, string> {
+                    { "Name", step }, { "CharacterProfile", target }
+                }));
+                steps.Add(step);
+            }
+            body = AddProfile(body, "Bot Rotation", rotation, "ProfileNames=" + string.Join(";", steps),
+                "ProfileWeights=" + string.Join(";", Enumerable.Repeat("1.0", steps.Count)),
+                "Randomized=false", "AllowRepeatEntries=true");
+            string entry = rotation + ".rot";
+            var slots = Entries(Value(head, "AddedBots")).Select(s => scoredBots.Contains(BotName(s)) ? entry : s);
+            var available = Entries(Value(head, "BotCharacters")).ToList();
+            if (!available.Contains(entry, StringComparer.OrdinalIgnoreCase)) available.Add(entry);
+            head = SetFields(head, new Dictionary<string, string> {
+                { "AddedBots", string.Join(";", slots.DefaultIfEmpty(entry)) }, { "BotCharacters", string.Join(";", available) }
+            });
+            return body;
+        }
+
+        string PlayerWeapon(string body, Change change)
+        {
+            string name = Unique(ProfileNames(body, "Weapon"), change.NeverMiss ? "NeverMiss" :
+                change.Pokeball ? "Tweaker_Pokeball" : "Tweaker_Bardpill");
             Match player = Profile(body, "Character Profile", playerName);
             string[] slots = Value(player.Value, "WeaponProfileNames", false).Split(';');
             slots[0] = name;
-            string updated = SetFields(player.Value, new Dictionary<string, string> {
-                { "MaxHealth", Format(playerHp) }, { "InvinciblePlayer", "false" }, { "BlockSelfDamage", "false" },
-                { "WeaponProfileNames", string.Join(";", slots) }
-            });
-            body = body.Remove(player.Index, player.Length).Insert(player.Index, updated);
+            var playerFields = new Dictionary<string, string> { { "WeaponProfileNames", string.Join(";", slots) } };
+            string gun = Profile(body, "Weapon Profile", weaponName).Value;
+            gun = SetFields(gun, new Dictionary<string, string> { { "Name", name } });
+            if (change.Pokeball)
+                gun = SetFields(gun, new Dictionary<string, string> {
+                    { "Category", "FullyAuto" }, { "ShotsPerClick", "1" }, { "TimeBetweenShots", "0.01" },
+                    { "DamagePerShot", Format(PokeballDamage) }, { "DamageAtMaxRange", Format(PokeballDamage) },
+                    { "DamageFalloffStartDistance", "1000000.0" }, { "DamageFalloffStopDistance", "1000000.0" },
+                    { "MagazineMax", "0" }, { "AmmoReloadedOnKill", "0" }, { "CancelReloadOnKill", "false" }
+                });
+            if (change.Bardpill)
+                gun = SetFields(gun, new Dictionary<string, string> {
+                    { "Category", "SemiAuto" }, { "ShotsPerClick", "1" }, { "MagazineMax", "4" }, { "AmmoPerShot", "1" },
+                    { "AmmoReloadedOnKill", "1" }, { "ReloadTimeFromEmpty", "5.0" }, { "ReloadTimeFromPartial", "5.0" },
+                    { "CancelReloadOnKill", "false" }
+                });
+            if (change.NeverMiss)
+            {
+                // Include every final bot, even unticked helpers and newly cloned rotation steps.
+                var bots = Names(Blocks(body, "Bot").Select(b => Value(b, "CharacterProfile")));
+                if (AlreadyPressure)
+                {
+                    var dangerous = Names(BotWeapons(body, bots).Where(w => !Same(Value(w, "Name"), weaponName) &&
+                        Same(Value(w, "Explosive"), "true") && Number(Value(w, "Radius"), 0) > 10).Select(w => Value(w, "Name")));
+                    body = Edit(body, "Weapon", dangerous, w => SetFields(w, new Dictionary<string, string> { { "Radius", "3.0" } }));
+                }
+                double minHp = Blocks(body, "Character").Where(b => bots.Contains(Value(b, "Name")))
+                    .Select(b => Number(Value(b, "MaxHealth"), 0)).Where(h => h > 0).DefaultIfEmpty(1).Min();
+                body = Edit(body, "Character", bots, SyncHitbox);
+                playerFields["MaxHealth"] = Format(minHp >= 1 ? 1 : Math.Max(0.01, minHp * 0.5));
+                playerFields["InvinciblePlayer"] = playerFields["BlockSelfDamage"] = "false";
+                gun = NeverMissWeapon(gun, HoldToFire || change.Pokeball, minHp >= 1 ? 0.5 : Math.Max(0.005, minHp * 0.25));
+            }
+            body = Edit(body, "Character", Names(new[] { playerName }), b => SetFields(b, playerFields));
+            return AppendProfile(body, gun);
+        }
 
-            // Only the player's first slot uses this weapon. Other characters keep the original.
-            Match weapon = Profile(body, "Weapon Profile", weaponName);
+        static string NeverMissWeapon(string gun, bool automatic, double splash)
+        {
             const string velocity = "X=1000000.000 Y=0.000 Z=0.000";
             var settings = new Dictionary<string, string> {
-                { "Name", name }, { "Type", "Projectile" }, { "Category", "SemiAuto" }, { "ShotsPerClick", "1" },
+                { "Type", "Projectile" }, { "Category", automatic ? "FullyAuto" : "SemiAuto" }, { "ShotsPerClick", "1" },
                 { "MuzzleVelocityMin", velocity }, { "MuzzleVelocityMax", velocity },
                 { "InheritOwnerVelocity", "0.0" }, { "OriginOffset", "X=0.000 Y=0.000 Z=0.000" },
                 { "GravityScale", "0.0" }, { "MaxTravelTime", "10.0" },
@@ -415,35 +706,41 @@ namespace ScenarioTweaker
                 { "ProjectileAcceleration", "0.0" }, { "HomingProjectileAcceleration", "0.0" },
                 { "DelayBeforeShot", "0.0" }, { "ClearAttackersOnSelfDmg", "false" }
             };
-            if (Damage > 0) settings["DamageAtMaxRange"] = Format(Damage);
-            string pair = AppendProfile(weapon.Value, SetFields(weapon.Value, settings));
-            return body.Remove(weapon.Index, weapon.Length).Insert(weapon.Index, pair);
+            settings["DamageAtMaxRange"] = Format(Number(Value(gun, "DamagePerShot"), 0));
+            return SetFields(gun, settings);
+        }
+
+        void Validate(Change change)
+        {
+            if (change.NeverMiss && !CanNeverMiss)
+                throw new InvalidOperationException("Never Miss is only available for static clicking scenarios.");
+            if (change.Vbr && !CanVbr) throw new InvalidOperationException("VBR needs a static scenario without VBR or Pressure.");
+            if (change.Pressure && !CanPressure) throw new InvalidOperationException("Pressure needs a static scenario without Pressure.");
+            if (change.Adaptive && !CanAdaptive) throw new InvalidOperationException("Adaptive needs a static scenario without adaptive sizing.");
+            if (change.Shrink && !CanShrink) throw new InvalidOperationException("Shrink needs a static target without a rotation or Pressure.");
+            if (change.Pokeball && !CanPokeball) throw new InvalidOperationException("Pokeball needs a static scenario without automatic fire.");
+            if (change.Bardpill && !CanBardpill) throw new InvalidOperationException("Bardpill needs a static scenario without Bardpill, Pokeball or Never Miss.");
+            if (change.Adaptive && change.Shrink) throw new InvalidOperationException("Choose either Adaptive or Shrink.");
+            if (change.Bardpill && (change.NeverMiss || change.Pokeball))
+                throw new InvalidOperationException("Bardpill cannot be combined with Never Miss or Pokeball.");
         }
 
         // Returns the bytes of the new copy. The loaded scenario itself never changes.
         public byte[] Build(string newName, Change change, IEnumerable<Target> targets)
         {
-            if (change.NeverMiss && !CanNeverMiss)
-                throw new InvalidOperationException("Never Miss is only available for static clicking scenarios.");
+            Validate(change);
             string result = text;
             var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             // Last one first, so earlier positions stay correct.
             List<Target> picked = targets.ToList();
-            var edits = change.NeverMiss ? picked.Union(Targets.Where(t => t.IsBot)) : picked;
-            double minBotHp = double.PositiveInfinity;
+            var edits = change.HasStaticMode ? picked.Union(Targets.Where(t => t.SharedWithPlayer)) : picked;
             foreach (Target t in edits.OrderByDescending(x => x.Start))
             {
                 string original = text.Substring(t.Start, t.Length);
                 string block = original;
-                if (!change.NeverMiss || picked.Contains(t))
+                if (!change.HasStaticMode || picked.Contains(t))
                     block = ChangeHealth(Speed(Scale(block, SizeKeys, change.Size), change.Speed), t, change);
-                if (change.NeverMiss && t.IsBot)
-                {
-                    block = SyncHitbox(block);
-                    double hp = Number(Value(block, "MaxHealth"), 0);
-                    if (hp > 0) minBotHp = Math.Min(minBotHp, hp);
-                }
-                if (t.SharedWithPlayer && (change.NeverMiss || block != original))
+                if (t.SharedWithPlayer && (change.HasStaticMode || block != original))
                 {
                     // Give the bots their own character, so the player stays the same.
                     string oldName = Value(original, "Name"), botName = oldName + " Target";
@@ -458,13 +755,25 @@ namespace ScenarioTweaker
                     moved.ContainsKey(m.Groups[1].Value.Trim()) ? "CharacterProfile=" + moved[m.Groups[1].Value.Trim()] : m.Value));
             result = Dashes(result, picked, change.Speed);
             string head = Head(text), body = result.Substring(head.Length);
-            if (change.NeverMiss)
+            if (change.Vbr || change.Pressure)
             {
-                body = NeverMissBody(body, double.IsPositiveInfinity(minBotHp) ? 1 : minBotHp);
+                var characters = Names(scoredCharacters.Select(n => moved.ContainsKey(n) ? moved[n] : n));
+                if (change.Vbr) body = AddVbr(body, characters, change.Speed);
+                if (change.Pressure) body = AddPressure(body, characters);
+            }
+            if (change.Shrink) body = AddShrink(body, ref head);
+            if (change.Adaptive)
+                head = SetFields(head, new Dictionary<string, string> {
+                    { "IsTargetSizeActive", "true" }, { "IsHeightLocked", "false" }, { "PerformanceMetricType", "Accuracy" },
+                    { "TargetSizeBaseMultiplier", "1.0" }, { "MinTargetSizeMultiplier", "0.5" }, { "MaxTargetSizeMultiplier", "1.5" },
+                    { "PerformanceTarget", "0.95" }, { "PerformanceThreshold", "0.01" }, { "AdjustmentRate", "0.05" },
+                    { "AdjustmentInterval", "1.5" }
+                });
+            if (change.Pokeball || change.Bardpill || change.NeverMiss) body = PlayerWeapon(body, change);
+            if (change.NeverMiss)
                 head = SetFields(head, new Dictionary<string, string> {
                     { "PlayerMaxLives", "1" }, { "InvinciblePlayer", "false" }
                 });
-            }
             string credit = " (Edited copy of \"" + Value(head, "Name") + "\"" +
                 (Value(head, "AuthorsTag").Length > 0 ? " by " + Value(head, "AuthorsTag") : "") + CreditEnding;
             head = new Regex(@"(?m)^(" + Bom + @")?Name=[^\r\n]*").Replace(head, m => m.Groups[1].Value + "Name=" + newName, 1);
@@ -484,7 +793,7 @@ namespace ScenarioTweaker
             var parts = new List<string>();
             if (c.Size != 1) parts.Add(Percent(c.Size) + (c.Size > 1 ? " Bigger" : " Smaller"));
             if (c.Speed != 1) parts.Add(Percent(c.Speed) + (c.Speed > 1 ? " Faster" : " Slower"));
-            if (c.NeverMiss) parts.Add("Never Miss");
+            parts.AddRange(c.Modes());
             string clean = Regex.Replace(Name, @"[^\x20-\x7E]|[<>:""/\\|?*]", "");
             return Regex.Replace(clean + " " + string.Join(" ", parts) + Ending(c), " {2,}", " ").Trim();
         }

@@ -127,18 +127,19 @@
     <DataTemplate x:Key="Facts">
       <Grid x:Name="facts" TextElement.FontSize="14">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="62"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="44"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/></Grid.RowDefinitions>
         <TextBlock Text="Size" Foreground="{StaticResource Soft}"/>
         <TextBlock Grid.Column="1" Style="{StaticResource FactValue}" Text="{Binding Size}"/>
         <TextBlock Grid.Row="1" Text="Speed" Foreground="{StaticResource Soft}"/>
         <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource FactValue}" Text="{Binding Speed}"/>
-        <TextBlock x:Name="missLabel" Grid.Row="1" Grid.Column="2" Text="Miss" Margin="18,0,10,0" Foreground="{StaticResource Soft}"/>
-        <TextBlock x:Name="missValue" Grid.Row="1" Grid.Column="3" Style="{StaticResource FactValue}" Text="{Binding Miss}"/>
+        <TextBlock x:Name="missLabel" Grid.Row="1" Grid.Column="2" Text="{Binding ModeLabel}" Margin="10,0,6,0" Foreground="{StaticResource Soft}"/>
+        <TextBlock x:Name="missValue" Grid.Row="1" Grid.Column="3" Style="{StaticResource FactValue}" Text="{Binding Miss}"
+                   FontSize="12" TextTrimming="CharacterEllipsis" ToolTip="{Binding Miss}"/>
         <TextBlock x:Name="killLabel" Grid.Row="2" Text="Kill in" Foreground="{StaticResource Soft}"/>
-        <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource FactValue}" Text="{Binding Kill}"/>
-        <TextBlock x:Name="healLabel" Grid.Row="2" Grid.Column="2" Text="Heals" Margin="18,0,10,0" Foreground="{StaticResource Soft}"/>
+        <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource FactValue}" Text="{Binding Kill}" ToolTip="{Binding HitCount}"/>
+        <TextBlock x:Name="healLabel" Grid.Row="2" Grid.Column="2" Text="Heals" Margin="10,0,6,0" Foreground="{StaticResource Soft}"/>
         <TextBlock Grid.Row="2" Grid.Column="3" Style="{StaticResource FactValue}" Text="{Binding Heals}"/>
       </Grid>
       <DataTemplate.Triggers>
@@ -328,10 +329,36 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="White"/><Setter Property="Foreground" Value="#09090B"/></Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.3"/></Trigger>
+              <MultiTrigger>
+                <MultiTrigger.Conditions>
+                  <Condition Property="IsEnabled" Value="False"/>
+                  <Condition Property="Tag" Value="Rule"/>
+                </MultiTrigger.Conditions>
+                <Setter TargetName="b" Property="Background" Value="{StaticResource Field}"/>
+                <Setter TargetName="rim" Property="BorderThickness" Value="0"/>
+                <Setter TargetName="rim" Property="Margin" Value="1"/>
+                <Setter Property="Foreground" Value="#C4C4C8"/>
+              </MultiTrigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
+    </Style>
+
+    <Style x:Key="RuleToggle" TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+      <Setter Property="Tag" Value="Rule"/>
+      <Setter Property="FontFamily" Value="{Binding FontFamily, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="Padding" Value="12,3"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="AutomationProperties.Name" Value="{Binding Content, RelativeSource={RelativeSource Self}}"/>
+    </Style>
+    <Style x:Key="RuleDivider" TargetType="Border">
+      <Setter Property="Width" Value="1"/>
+      <Setter Property="Height" Value="18"/>
+      <Setter Property="Background" Value="#2A2A30"/>
+      <Setter Property="Margin" Value="10,0"/>
     </Style>
 
     <Style TargetType="ListBoxItem">
@@ -431,7 +458,7 @@
         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
           <RowDefinition Height="56"/><RowDefinition/><RowDefinition Height="84"/>
-          <RowDefinition Height="122"/><RowDefinition Height="44"/><RowDefinition Height="Auto"/><RowDefinition Height="40"/>
+          <RowDefinition Height="122"/><RowDefinition Height="74"/><RowDefinition Height="Auto"/><RowDefinition Height="40"/>
         </Grid.RowDefinitions>
         <Border Style="{StaticResource Section}" Grid.ColumnSpan="2">
           <DockPanel Margin="20,0" VerticalAlignment="Center">
@@ -521,23 +548,34 @@
           </DockPanel>
         </Border>
         <Border Grid.Row="1" Grid.RowSpan="3" Grid.Column="1" Panel.ZIndex="2" Width="1" HorizontalAlignment="Left" Background="{StaticResource Line}"/>
-        <Border Grid.Row="4" Grid.ColumnSpan="2" Style="{StaticResource Section}" Padding="20,0">
-          <DockPanel>
-            <ToggleButton x:Name="NeverMiss" Content="Never Miss" AutomationProperties.Name="Never Miss"
-                          FontFamily="{Binding FontFamily, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
-                          FontSize="14.5" FontWeight="Medium" Padding="14,4" VerticalAlignment="Center"/>
-            <TextBlock x:Name="NeverMissTag" DockPanel.Dock="Right" FontFamily="Cascadia Mono, Consolas" FontSize="12" VerticalAlignment="Center"/>
-            <TextBlock x:Name="NeverMissHint" Margin="12,0" Style="{StaticResource Detail}" VerticalAlignment="Center"/>
-          </DockPanel>
+        <Border Grid.Row="4" Grid.ColumnSpan="2" Style="{StaticResource Section}" Padding="20,8,20,8">
+          <StackPanel VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Margin="-2,0,0,0">
+              <ToggleButton x:Name="NeverMiss" Style="{StaticResource RuleToggle}" Content="Never Miss" ToolTip="A missed click ends the run"/>
+              <Border Style="{StaticResource RuleDivider}"/>
+              <ToggleButton x:Name="ModeVbr" Style="{StaticResource RuleToggle}" Content="VBR" ToolTip="Make targets strafe in short bursts"/>
+              <ToggleButton x:Name="ModePressure" Style="{StaticResource RuleToggle}" Content="Pressure" ToolTip="Targets expire after 0.65 seconds"/>
+              <Border Style="{StaticResource RuleDivider}"/>
+              <ToggleButton x:Name="ModeAdaptive" Style="{StaticResource RuleToggle}" Content="Adaptive" ToolTip="Adjust target size as accuracy changes"/>
+              <ToggleButton x:Name="ModeShrink" Style="{StaticResource RuleToggle}" Content="Shrink" ToolTip="Cycle through 10 sizes from 130% to 50%"/>
+              <Border Style="{StaticResource RuleDivider}"/>
+              <ToggleButton x:Name="ModePokeball" Style="{StaticResource RuleToggle}" Content="Pokeball" ToolTip="Hold to fire at 100 shots per second"/>
+              <ToggleButton x:Name="ModeBardpill" Style="{StaticResource RuleToggle}" Content="Bardpill" ToolTip="Four shots, one back per kill, five seconds to reload"/>
+            </StackPanel>
+            <DockPanel Margin="0,5,0,0">
+              <TextBlock x:Name="NeverMissTag" DockPanel.Dock="Right" FontFamily="Cascadia Mono, Consolas" FontSize="12" VerticalAlignment="Center"/>
+              <TextBlock x:Name="NeverMissHint" Margin="0,0,12,0" Style="{StaticResource Detail}" FontSize="13.5" VerticalAlignment="Center"/>
+            </DockPanel>
+          </StackPanel>
         </Border>
-        <Border Grid.Row="5" Grid.ColumnSpan="2" x:Name="TargetsPanel" Style="{StaticResource Section}" Padding="20,8" Visibility="Collapsed">
+        <Border Grid.Row="5" Grid.ColumnSpan="2" x:Name="TargetsPanel" Style="{StaticResource Section}" Padding="20,5" Visibility="Collapsed">
           <StackPanel>
-            <TextBlock x:Name="TargetsTitle" Style="{StaticResource Heading}" Margin="0,0,0,4"/>
-            <ScrollViewer MaxHeight="81" VerticalScrollBarVisibility="Auto">
+            <TextBlock x:Name="TargetsTitle" Style="{StaticResource Heading}" Margin="0,0,0,2"/>
+            <ScrollViewer MaxHeight="75" VerticalScrollBarVisibility="Auto">
               <ItemsControl x:Name="TargetsList">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>
-                    <CheckBox IsChecked="{Binding Selected}" Margin="0,3">
+                    <CheckBox IsChecked="{Binding Selected}" Margin="0,2">
                       <TextBlock FontSize="14"><Run Text="{Binding Name, Mode=OneWay}"/><Run Text="   "/><Run Text="{Binding Detail, Mode=OneWay}" Foreground="#85858C"/></TextBlock>
                     </CheckBox>
                   </DataTemplate>

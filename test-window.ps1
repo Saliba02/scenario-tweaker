@@ -85,6 +85,7 @@ Category=$category
         $scenario += @"
 
 [Bot Profile]
+Name=Bot $i
 CharacterProfile=Target $i
 [Character Profile]
 Name=Target $i
@@ -842,25 +843,37 @@ In-Front $true
 Open-Local $staticName
 $miss = $w.FindName('NeverMiss'); $tag = $w.FindName('NeverMissTag'); $hint = $w.FindName('NeverMissHint')
 $afterInfo = $w.FindName('AfterInfo'); $beforeInfo = $w.FindName('BeforeInfo')
+$vbr = $w.FindName('ModeVbr'); $pressure = $w.FindName('ModePressure')
+$adaptive = $w.FindName('ModeAdaptive'); $shrink = $w.FindName('ModeShrink')
+$poke = $w.FindName('ModePokeball'); $bard = $w.FindName('ModeBardpill')
+$rules = @($miss, $vbr, $pressure, $adaptive, $shrink, $poke, $bard)
+$joiner = " $([char]183) "
 $ready = "1 miss ends the run $([char]183) Hitbox synced 1:1"
-function Toggle-NeverMiss { $miss.IsChecked = !$miss.IsChecked; Press $miss; Wait-Ui 450 }
-function Assert-NeverMissLayout($width, $height) {
+function Toggle-Rule($button) { $button.IsChecked = !$button.IsChecked; Press $button; Wait-Ui 450 }
+function Toggle-NeverMiss { Toggle-Rule $miss }
+function Assert-NeverMissLayout($width, $height, $summary = 'Ends run') {
     $w.UpdateLayout()
-    $strip = $miss.Parent.Parent
-    $fits = $w.ActualWidth -eq $width -and $w.ActualHeight -eq $height -and $strip.ActualHeight -eq 44
-    $right = 0
-    foreach ($control in $miss, $hint, $tag) {
-        $p = $control.TranslatePoint([Windows.Point]::new(0,0), $strip)
-        $fits = $fits -and $control.IsVisible -and $p.X -ge $right -and $p.Y -ge 0 -and
-            $p.Y + $control.ActualHeight -le 43 -and $control.ActualHeight -ge $control.DesiredSize.Height
-        $right = $p.X + $control.ActualWidth
+    $strip = $miss.Parent.Parent.Parent
+    $fits = $w.ActualWidth -eq $width -and $w.ActualHeight -eq $height -and $strip.ActualHeight -eq 74
+    $bottom = 0
+    foreach ($line in $rules, @($hint, $tag)) {
+        $right = 0
+        $top = $bottom
+        foreach ($control in $line) {
+            $p = $control.TranslatePoint([Windows.Point]::new(0,0), $strip)
+            $bottom = [Math]::Max($bottom, [double]($p.Y + $control.ActualHeight))
+            $rightEdge = $p.X + $control.ActualWidth
+            $fits = $fits -and $control.IsVisible -and $p.X -ge $right -and $p.Y -ge $top -and $bottom -le 73 -and
+                $control.ActualHeight -ge $control.DesiredSize.Height -and $rightEdge -le $strip.ActualWidth - 20
+            $right = $rightEdge
+        }
     }
     $probe = [Windows.Controls.TextBlock]::new()
     $probe.Text = $hint.Text; $probe.FontFamily = $hint.FontFamily; $probe.FontSize = $hint.FontSize
     $probe.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
     Assert-That ($fits -and $right -le $strip.ActualWidth - 20 -and $probe.DesiredSize.Width -le $hint.ActualWidth -and
-        $editor.RowDefinitions[4].Offset + 44 -eq $editor.RowDefinitions[5].Offset -and
-        $editor.RowDefinitions[6].Offset + 40 -eq $editor.ActualHeight) "$width x $height fits toggle, full hint, tag, targets and Reset"
+        $editor.RowDefinitions[4].Offset + 74 -eq $editor.RowDefinitions[5].Offset -and
+        $editor.RowDefinitions[6].Offset + 40 -eq $editor.ActualHeight) "$width x $height fits seven toggles, full hint, tag, targets and Reset"
     foreach ($side in 'Before','After') {
         $ball = $w.FindName("Ball$side")
         $stage = $w.FindName($side)
@@ -871,9 +884,11 @@ function Assert-NeverMissLayout($width, $height) {
     $presenter = [Windows.Media.VisualTreeHelper]::GetChild($afterInfo, 0)
     $facts = [Windows.Media.VisualTreeHelper]::GetChild($presenter, 0)
     $label = $facts.FindName('missLabel'); $value = $facts.FindName('missValue')
-    Assert-That ($label.IsVisible -and $value.IsVisible -and $value.Text -ceq 'Ends run' -and
+    $expectedLabel = if ($summary -eq 'Ends run') { 'Miss' } else { 'Mode' }
+    Assert-That ($label.IsVisible -and $value.IsVisible -and $label.Text -ceq $expectedLabel -and $value.Text -ceq $summary -and
+        $value.ToolTip -ceq $summary -and $value.TextTrimming -eq 'CharacterEllipsis' -and
         $label.TranslatePoint([Windows.Point]::new(0,0), $facts).Y -eq 21 -and
-        $value.TranslatePoint([Windows.Point]::new(0,0), $facts).X + $value.ActualWidth -le $afterInfo.ActualWidth) "$width x $height fits Miss on the second line"
+        $value.TranslatePoint([Windows.Point]::new(0,0), $facts).X + $value.ActualWidth -le $afterInfo.ActualWidth) "$width x $height fits $expectedLabel on the second line"
     if ($w.FindName('TargetsPanel').IsVisible) {
         $scroll = $w.FindName('TargetsList').Parent
         Assert-That ($scroll.ExtentHeight -le $scroll.ViewportHeight -and $facts.FindName('healLabel').IsVisible -and
@@ -882,9 +897,10 @@ function Assert-NeverMissLayout($width, $height) {
 }
 Assert-That ($miss.IsEnabled -and !$miss.IsChecked -and $tag.Text -ceq 'READY' -and $tag.Foreground.Color.ToString() -eq '#FF929299' -and
     $hint.Text -ceq $ready -and !$create.IsEnabled -and $status.Text.Contains('Never Miss') -and !$afterInfo.Content.Miss) 'static clicking starts ready with no pending edit'
-Assert-That ($miss.FontFamily -eq $w.FontFamily -and $miss.FontWeight -eq 'Medium' -and $miss.FontSize -eq 14.5 -and
+Assert-That (!($rules | Where-Object { !$_.IsEnabled -or $_.IsChecked -or $_.FontFamily -ne $w.FontFamily -or
+    $_.FontWeight -ne 'Medium' -or $_.FontSize -ne 14 -or (Part $_ 'rim').Padding -ne [Windows.Thickness]::new(12,3,12,3) }) -and
     [Windows.Automation.AutomationProperties]::GetName($miss) -ceq 'Never Miss' -and
-    (Part $miss 'rim').Padding -eq [Windows.Thickness]::new(14,4,14,4) -and
+    $hint.FontSize -eq 13.5 -and $tag.FontSize -eq 12 -and
     (Part $hp 'rim').Padding -eq [Windows.Thickness]::new(0,3,0,3) -and (Part $rg 'rim').Padding -eq (Part $hp 'rim').Padding -and
     $hp.FontFamily.Source -eq 'Cascadia Mono, Consolas' -and $rg.FontFamily -eq $hp.FontFamily -and $tag.FontFamily -eq $hp.FontFamily) 'display toggle and monospace chips keep separate padding and type'
 Toggle-NeverMiss
@@ -920,8 +936,8 @@ $moving = [ScenarioTweaker.Scenario]::Load((Join-Path $lib.ScenarioFolder 'Smoot
 Assert-That (!$moving.AlreadyNeverMiss -and $moving.HoldToFire) 'a moving copy retains its weapon and has no Never Miss edits'
 Press ($w.FindName('Reset'))
 Open-Local $copyTitle
-Assert-That (!$miss.IsEnabled -and $tag.Text -ceq 'ALREADY ON' -and $tag.Foreground.Color.ToString() -eq '#FF6A6A72' -and
-    $hint.Text -ceq 'This scenario is already Never Miss.' -and !$afterInfo.Content.Miss -and !$create.IsEnabled) 'existing Never Miss cannot be applied twice'
+Assert-That (!$miss.IsEnabled -and !$bard.IsEnabled -and $poke.IsEnabled -and $tag.Text -ceq 'READY' -and $tag.Foreground.Color.ToString() -eq '#FF929299' -and
+    $hint.Text.Contains('Never Miss') -and !$afterInfo.Content.Miss -and !$create.IsEnabled) 'existing Never Miss cannot be applied twice'
 $w.Width = 1100; $w.Height = 760
 Open-Local '1w3ts reload'
 Toggle-NeverMiss
@@ -939,12 +955,105 @@ Assert-That (!$create.IsEnabled -and $status.Text -ceq 'Tick at least one target
 $check.IsChecked = $true; Press $check
 Press ($w.FindName('Reset')); Wait-Ui 450
 Assert-That (!$miss.IsChecked -and (Is-Quiet $miss) -and $tag.Text -ceq 'READY' -and !$afterInfo.Content.Miss -and !$create.IsEnabled) 'Reset all clears Never Miss, facts and shimmer'
+function Assert-RulesReset {
+    Press ($w.FindName('Reset')); Wait-Ui 450
+    Assert-That (!($rules | Where-Object { $_.IsChecked -or !(Is-Quiet $_) }) -and !$afterInfo.Content.Miss -and
+        $tag.Text -eq 'READY' -and !$create.IsEnabled) 'Reset all clears all rules, facts and shimmer clocks'
+}
+function Save-Variant($suffix) {
+    $expected = "$staticName $suffix"
+    if (!$create.IsEnabled -or $name.Text -cne $expected) { throw "Expected $expected, got $($name.Text) / $($status.Text)" }
+    Press $create
+    [ScenarioTweaker.Scenario]::Load((Join-Path $lib.ScenarioFolder "$expected.sce"))
+}
+Open-Local $staticName
+Toggle-Rule $adaptive; Toggle-Rule $shrink
+Assert-That (!$adaptive.IsChecked -and $shrink.IsChecked) 'Shrink replaces Adaptive'
+Toggle-Rule $adaptive
+Assert-That ($adaptive.IsChecked -and !$shrink.IsChecked) 'Adaptive replaces Shrink'
+Toggle-Rule $poke; Toggle-Rule $miss; Toggle-Rule $bard
+Assert-That (!$poke.IsChecked -and !$miss.IsChecked -and $bard.IsChecked) 'Bardpill clears Pokeball and Never Miss'
+Toggle-Rule $miss
+Assert-That (!$bard.IsChecked -and $miss.IsChecked) 'Never Miss clears Bardpill'
+Toggle-Rule $bard; Toggle-Rule $poke
+Assert-That (!$bard.IsChecked -and $poke.IsChecked) 'Pokeball clears Bardpill'
+Assert-RulesReset
+$w.Width = 1120; $w.Height = 820
+Toggle-Rule $vbr; Toggle-Rule $miss
+$w.FindName('SpeedBox').Text = '120'
+$origX = $w.FindName('BallBefore').RenderTransform.X; $copyX = $w.FindName('BallAfter').RenderTransform.X
+Wait-Ui 250
+Assert-That ($w.FindName('SpeedBox').IsEnabled -and $w.FindName('SpeedSlider').IsEnabled -and $afterInfo.Content.Speed -eq '126' -and
+    $beforeInfo.Content.Speed -eq '0' -and $origX -eq $w.FindName('BallBefore').RenderTransform.X -and
+    $copyX -ne $w.FindName('BallAfter').RenderTransform.X -and $name.Text -ceq "$staticName 20% Faster VBR Never Miss") 'VBR speed affects the copy alone'
+$w.FindName('SpeedBox').Text = '100'
+Tick HealthChips 80; Tick HealthChips 130
+Assert-That ($name.Text -ceq "$staticName VBR Never Miss" -and $create.Content -ceq 'Create 2 copies') 'batch prefix keeps every selected mode'
+Tick HealthChips 80; Tick HealthChips 130
+Assert-NeverMissLayout 1120 820 ('VBR' + $joiner + 'Never Miss')
+Assert-That ($tag.Text -ceq '2 ACTIVE' -and $hint.Text.Contains('miss') -and $hint.Text.Contains('strafes')) 'live tag counts enabled modes and explains them'
+Save-Shot '34-static-modes-combo'
+$variant = Save-Variant 'VBR Never Miss'
+Assert-That ($variant.AlreadyVbr -and $variant.AlreadyNeverMiss -and $variant.Targets[0].Speed -eq 105) 'VBR and Never Miss copy reloads'
+Toggle-Rule $pressure; Toggle-Rule $shrink; Toggle-Rule $poke
+Wait-Ui 200
+$litRules = @($rules | Where-Object IsChecked)
+Assert-That ($tag.Text -eq '5 ACTIVE' -and $litRules.Count -eq 5 -and !($litRules | Where-Object {
+    $fx = Look-Of $_
+    $fx.Wash -ne 0.8 -or $fx.Band -ne 0.8 -or $fx.Halo -ne 1 -or !$fx.Light.HasAnimatedProperties -or !$fx.Drift.HasAnimatedProperties
+})) 'stacked rules use B+ Shimmer Fill'
+In-Front $false; Wait-Ui 250
+Assert-That (!(Ticking) -and !($litRules | Where-Object { (Look-Of $_).Drift.HasAnimatedProperties -or (Look-Of $_).Light.HasAnimatedProperties })) 'all rules pause when the window is inactive'
+In-Front $true
+Open-Local 'Smoothsphere'
+Assert-That (!($rules | Where-Object { $fx = Look-Of $_
+    $_.IsEnabled -or $_.Opacity -ne 0.3 -or (Part $_ 'b').Background.Color.ToString() -ne '#FF1C1C1F' -or
+    $_.Foreground.Color.ToString() -ne '#FFC4C4C8' -or $fx.Light.HasAnimatedProperties -or $fx.Drift.HasAnimatedProperties -or
+    $fx.Band -or $fx.Wash -or $fx.Halo }) -and $miss.IsChecked -and $tag.Text -eq 'STATIC ONLY' -and
+    !$create.IsEnabled -and !$afterInfo.Content.Miss) 'moving scenarios dim all seven rules, including checked ones, without white fill or shimmer'
+Save-Shot '35-static-modes-moving-off'
+Open-Local $staticName
+Assert-RulesReset
+Toggle-Rule $pressure; Toggle-Rule $shrink; Toggle-Rule $miss
+$variant = Save-Variant 'Pressure Shrink Never Miss'
+Assert-That ($variant.AlreadyPressure -and $variant.AlreadyShrink -and $variant.AlreadyNeverMiss -and
+    $variant.Targets.Count -eq 11) 'Pressure, Shrink and Never Miss copy reloads with ten new targets'
+$w.Width = 1100; $w.Height = 760
+Open-Local '1w3ts reload'
+Tick RegenChips 50
+Assert-NeverMissLayout 1100 760 (@('Pressure','Shrink','Never Miss') -join $joiner)
+Save-Shot '36-static-modes-minsize'
+Assert-RulesReset
+Open-Local "$staticName Pressure Shrink Never Miss"
+Assert-That (!$pressure.IsEnabled -and !$shrink.IsEnabled -and !$miss.IsEnabled -and !$vbr.IsEnabled -and
+    !$bard.IsEnabled -and $hint.Text.Contains('Pressure')) 'existing Pressure blocks incompatible generators'
+Open-Local "$staticName VBR Never Miss"
+Assert-That (!$vbr.IsEnabled -and $pressure.IsEnabled -and $hint.Text.Contains('VBR')) 'existing VBR is explained'
+Open-Local $staticName
+Toggle-Rule $poke
+Assert-That ($afterInfo.Content.Kill -ceq '0.04 s' -and $afterInfo.Content.HitCount -ceq '5 hits') 'Pokeball starts at five hits in 0.04 seconds'
+Tick HealthChips 200
+Assert-That ($afterInfo.Content.Kill -ceq '0.09 s' -and $afterInfo.Content.HitCount -ceq '10 hits') 'Pokeball duration scales with health'
+Tick HealthChips 200
+$variant = Save-Variant 'Pokeball'
+Assert-That ($variant.AlreadyPokeball -and $variant.ShotGap -eq 0.01 -and $variant.Damage -eq 10) 'Pokeball copy reloads'
+Assert-RulesReset
+Open-Local "$staticName Pokeball"
+Assert-That (!$poke.IsEnabled -and !$bard.IsEnabled -and $miss.IsEnabled -and $hint.Text.Contains('Pokeball')) 'existing Pokeball allows Never Miss'
+Open-Local $staticName
+Toggle-Rule $bard
+$variant = Save-Variant 'Bardpill'
+Assert-That ($variant.AlreadyBardpill -and $afterInfo.Content.Miss -eq 'Bardpill') 'Bardpill copy reloads'
+Assert-RulesReset
 In-Front $false
 $animations.SetValue($null, $windowsAnimations)
 $cover = Join-Path $tmp 'nevermiss.png'
 $drawCover = [Delegate]::CreateDelegate([Action[string,string]], $app.GetType('ScenarioTweaker.Look').GetMethod('SavePreview'))
 $drawCover.Invoke($cover, $copyTitle)
 [IO.File]::Copy($cover, (Join-Path $Shots '33-nevermiss-cover.png'), $true)
+$modeCover = Join-Path $tmp 'modes.png'
+$drawCover.Invoke($modeCover, "$staticName Pressure Shrink Never Miss")
+[IO.File]::Copy($modeCover, (Join-Path $Shots '37-static-modes-cover.png'), $true)
 
 # Closing the window ends a running Steam worker, so Steam never keeps counting KovaaK's as open.
 $progress = [Collections.Concurrent.ConcurrentQueue[string]]::new()

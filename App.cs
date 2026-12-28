@@ -99,10 +99,11 @@ namespace ScenarioTweaker
         int foundTotal, searchNumber, openNumber, loadNumber;
         const int MostCopies = 60;
         ChipRow health, regen;
-        readonly ToggleButton neverMiss;
+        readonly ToggleButton neverMiss, vbr, pressure, adaptive, shrink, pokeball, bardpill;
+        readonly ToggleButton[] rules;
         bool nameIsMine, busy;
         double phaseBefore, phaseAfter, speedShown = 1;
-        bool running, ballsMove;
+        bool running, ballsMove, previewVbr;
         readonly Canvas areaBefore, areaAfter;
         readonly TargetStage before, after;
         double sizeShown = 1, aspect = 1;
@@ -185,10 +186,22 @@ namespace ScenarioTweaker
             health = new ChipRow(Get<Panel>("HealthChips"), Get<TextBox>("HealthOther"), 1, 10000, Update, 20, 50, 80, 90, 110, 130, 150, 200, 300);
             regen = new ChipRow(Get<Panel>("RegenChips"), Get<TextBox>("RegenOther"), 0, 100000, Update, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100);
             neverMiss = Get<ToggleButton>("NeverMiss");
-            neverMiss.Click += (s, e) => Update();
+            vbr = Get<ToggleButton>("ModeVbr");
+            pressure = Get<ToggleButton>("ModePressure");
+            adaptive = Get<ToggleButton>("ModeAdaptive");
+            shrink = Get<ToggleButton>("ModeShrink");
+            pokeball = Get<ToggleButton>("ModePokeball");
+            bardpill = Get<ToggleButton>("ModeBardpill");
+            rules = new[] { neverMiss, vbr, pressure, adaptive, shrink, pokeball, bardpill };
+            foreach (var toggle in rules) toggle.Click += (s, e) => Update();
+            adaptive.Checked += (s, e) => shrink.IsChecked = false;
+            shrink.Checked += (s, e) => adaptive.IsChecked = false;
+            bardpill.Checked += (s, e) => neverMiss.IsChecked = pokeball.IsChecked = false;
+            neverMiss.Checked += (s, e) => bardpill.IsChecked = false;
+            pokeball.Checked += (s, e) => bardpill.IsChecked = false;
             copyName.TextChanged += (s, e) => { if (!busy) { nameIsMine = copyName.Text.Trim().Length > 0; Update(); } };
             Get<Button>("Reset").Click += (s, e) => {
-                neverMiss.IsChecked = false;
+                foreach (var toggle in rules) toggle.IsChecked = false;
                 SetPercent(sizeBox, 100); SetPercent(speedBox, 100); health.Clear(); regen.Clear(); Update();
             };
             Get<Button>("Refresh").Click += (s, e) => { if (IsOnline) SearchOnline(found.Count > 0); else LoadList(); };
@@ -533,7 +546,7 @@ namespace ScenarioTweaker
             if (b == null || health.Wrong || regen.Wrong) return null;
             var all = from h in OrKeep(health.Values().Select(v => v / 100), 1)
                       from r in OrKeep(regen.Values().Select(v => v / 100), -1)
-                      select new Change { Size = b.Size, Speed = b.Speed, NeverMiss = b.NeverMiss, Health = h, Regen = r };
+                      select b.WithHealth(h, r);
             return all.Where(c => !c.IsNothing).ToList();
         }
 
@@ -549,30 +562,59 @@ namespace ScenarioTweaker
         // Settings shared by every copy.
         Change Wanted()
         {
-            double size, speed;
-            if (!Percent(sizeBox, out size) || !Percent(speedBox, out speed)) return null;
-            return new Change { Size = size / 100, Speed = Picked().Any(t => t.Speed > 0) ? speed / 100 : 1,
-                NeverMiss = current.CanNeverMiss && neverMiss.IsChecked == true };
+            double size, speed = 100;
+            if (!Percent(sizeBox, out size) || (speedBox.IsEnabled && !Percent(speedBox, out speed))) return null;
+            return new Change {
+                Size = size / 100, Speed = speed / 100,
+                NeverMiss = current.CanNeverMiss && neverMiss.IsChecked == true,
+                Vbr = current.CanVbr && vbr.IsChecked == true,
+                Pressure = current.CanPressure && pressure.IsChecked == true,
+                Adaptive = current.CanAdaptive && adaptive.IsChecked == true,
+                Shrink = current.CanShrink && shrink.IsChecked == true,
+                Pokeball = current.CanPokeball && pokeball.IsChecked == true,
+                Bardpill = current.CanBardpill && bardpill.IsChecked == true
+            };
         }
 
-        void UpdateNeverMiss()
+        void UpdateModes()
         {
             neverMiss.IsEnabled = current.CanNeverMiss;
-            bool active = current.CanNeverMiss && neverMiss.IsChecked == true;
+            vbr.IsEnabled = current.CanVbr;
+            pressure.IsEnabled = current.CanPressure;
+            adaptive.IsEnabled = current.CanAdaptive;
+            shrink.IsEnabled = current.CanShrink;
+            pokeball.IsEnabled = current.CanPokeball;
+            bardpill.IsEnabled = current.CanBardpill;
+            int count = rules.Count(t => t.IsEnabled && t.IsChecked == true);
             var tag = Get<TextBlock>("NeverMissTag");
-            tag.Text = current.AlreadyNeverMiss ? "ALREADY ON" : !current.CanNeverMiss ? "STATIC ONLY" : active ? "ACTIVE" : "READY";
-            tag.Foreground = (Brush)Window.FindResource(!current.CanNeverMiss ? "Dim" : active ? "Ink" : "Soft");
-            Get<TextBlock>("NeverMissHint").Text = current.AlreadyNeverMiss ? "This scenario is already Never Miss." :
-                !current.CanNeverMiss ? "Static clicking scenarios only." :
-                "1 miss ends the run · Hitbox synced 1:1" + (active ? " · Original scoring kept" : "");
+            tag.Text = !current.IsStaticClicking ? "STATIC ONLY" : count == 0 ? "READY" : count == 1 ? "ACTIVE" : count + " ACTIVE";
+            tag.Foreground = (Brush)Window.FindResource(!current.IsStaticClicking ? "Dim" : count > 0 ? "Ink" : "Soft");
+            var hint = Get<TextBlock>("NeverMissHint");
+            if (!current.IsStaticClicking) { hint.Text = "Static clicking scenarios only."; return; }
+            var existing = new Change {
+                Vbr = current.AlreadyVbr, Pressure = current.AlreadyPressure, Adaptive = current.AlreadyAdaptive,
+                Shrink = current.AlreadyShrink, Pokeball = current.AlreadyPokeball, Bardpill = current.AlreadyBardpill,
+                NeverMiss = current.AlreadyNeverMiss
+            };
+            var notes = new List<string>();
+            if (existing.HasStaticMode) notes.Add("Already on: " + string.Join(", ", existing.Modes()));
+            if (vbr.IsEnabled && vbr.IsChecked == true) notes.Add("Short strafes");
+            if (pressure.IsEnabled && pressure.IsChecked == true) notes.Add("Targets expire in 0.65 s");
+            if (adaptive.IsEnabled && adaptive.IsChecked == true) notes.Add("Size follows accuracy");
+            if (shrink.IsEnabled && shrink.IsChecked == true) notes.Add("10 sizes from 130% to 50%");
+            if (pokeball.IsEnabled && pokeball.IsChecked == true) notes.Add("Hold to fire");
+            if (bardpill.IsEnabled && bardpill.IsChecked == true) notes.Add("4 shots, 1 back per kill, 5 s reload");
+            if (neverMiss.IsEnabled && neverMiss.IsChecked == true)
+                notes.Add(notes.Count == 0 ? "1 miss ends the run · Hitbox synced 1:1 · Original scoring kept" : "Only a miss ends the run");
+            hint.Text = notes.Count == 0 ? "1 miss ends the run · Hitbox synced 1:1" : string.Join(" · ", notes);
         }
 
         void Update()
         {
             if (current == null) return;
-            UpdateNeverMiss();
+            UpdateModes();
             List<Target> picked = Picked();
-            bool moves = picked.Any(t => t.Speed > 0);
+            bool moves = (vbr.IsEnabled && vbr.IsChecked == true) || picked.Any(t => t.Speed > 0);
             speedSlider.IsEnabled = speedBox.IsEnabled = moves;
             bool heals = current.CanKill && picked.Any(t => t.Regen >= 0);
             health.Enabled = current.CanKill;
@@ -590,8 +632,7 @@ namespace ScenarioTweaker
             if (change != null && !nameIsMine)
             {
                 busy = true;
-                copyName.Text = current.SuggestName(several ? new Change {
-                    Size = change.Size, Speed = change.Speed, NeverMiss = change.NeverMiss } : change);
+                copyName.Text = current.SuggestName(several ? change.WithHealth(1, -1) : change);
                 busy = false;
             }
             List<Plan> plans = changes == null ? new List<Plan>() : Plans(changes);
@@ -833,6 +874,7 @@ namespace ScenarioTweaker
             sizeShown = change == null ? 1 : change.Size;
             Get<ContentControl>("BeforeInfo").Content = Describe(t, new Change());
             Get<ContentControl>("AfterInfo").Content = Describe(t, change ?? new Change());
+            previewVbr = change != null && change.Vbr;
             speedShown = change == null ? 1 : change.Speed;
             ballsMove = speedSlider.IsEnabled && Motion.Animations();
             ConfigureStages();
@@ -840,22 +882,30 @@ namespace ScenarioTweaker
 
         object Describe(Target t, Change c)
         {
-            string kill = null;
+            string kill = null, hitCount = null;
             if (current.CanKill && t.Health > 0)
             {
                 double health = t.Health * c.Health;
                 int hits = current.HitsFor(health);
-                if (hits > 0) kill = hits == 1 || !current.HoldToFire
+                if (c.Pokeball)
+                {
+                    double needed = Math.Max(1, Math.Ceiling(health / current.PokeballDamage - 0.0001));
+                    hitCount = needed + (needed == 1 ? " hit" : " hits");
+                    kill = ((needed - 1) * 0.01).ToString("0.00", CultureInfo.InvariantCulture) + " s";
+                }
+                else if (hits > 0) kill = hits == 1 || !current.HoldToFire
                     ? hits + (current.HoldToFire ? " hit" : " click") + (hits == 1 ? "" : "s")
                     : current.KillTime(health).ToString("0.00", CultureInfo.InvariantCulture) + " s";
             }
             double heal = c.Regen >= 0 && t.Regen >= 0 ? c.Regen : t.Health > 0 ? t.Regen / (t.Health * c.Health) : 0;
+            bool missOnly = c.NeverMiss && c.Modes().Count() == 1;
             return new
             {
                 Size = (t.Radius * 2 * c.Size).ToString("0.#", CultureInfo.InvariantCulture),
-                Speed = (t.Speed * c.Speed).ToString("0.#", CultureInfo.InvariantCulture),
-                Kill = kill,
-                Miss = c.NeverMiss ? "Ends run" : null,
+                Speed = ((c.Vbr ? 105 : t.Speed) * c.Speed).ToString("0.#", CultureInfo.InvariantCulture),
+                Kill = kill, HitCount = hitCount,
+                ModeLabel = missOnly ? "Miss" : "Mode",
+                Miss = missOnly ? "Ends run" : c.HasStaticMode ? string.Join(" · ", c.Modes()) : null,
                 Heals = current.CanKill && heal > 0 ? (heal * 100).ToString("0.#", CultureInfo.InvariantCulture) + "% a second" : null
             };
         }
@@ -868,13 +918,14 @@ namespace ScenarioTweaker
 
             // Fit the larger target once so both previews and rulers use the same scale.
             double larger = Math.Max(1, sizeShown);
-            double available = Math.Min(w - 16, (h - 32) / aspect);
+            // Leave room for the eight-pixel ruler and at least four pixels on each side.
+            double available = Math.Min(w - 16, (h - 16) / aspect);
             double diameter = Math.Min(56, available / larger);
             double room = Math.Max(0, Math.Min((w - 120) / 2, (w - diameter * larger - 16) / 2));
             double dpi = VisualTreeHelper.GetDpi(Window).DpiScaleX;
             bool solid = Get<RadioButton>("Solid").IsChecked == true;
-            before.Configure(diameter, aspect, room, ballsMove, solid, dpi);
-            after.Configure(diameter * sizeShown, aspect, room, ballsMove, solid, dpi);
+            before.Configure(diameter, aspect, room, ballsMove && !previewVbr, solid, dpi);
+            after.Configure(diameter * sizeShown, aspect, previewVbr ? Math.Min(room, 18) : room, ballsMove, solid, dpi);
             PlaceBalls();
         }
 
