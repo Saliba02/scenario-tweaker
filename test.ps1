@@ -819,6 +819,50 @@ Assert-That ($list.Count -eq $files.Count) 'lists every file'
 
 $latin = [Text.Encoding]::GetEncoding(28591)
 $inv = [Globalization.CultureInfo]::InvariantCulture
+Add-Type -AssemblyName System.Web.Extensions
+$json = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+$json.MaxJsonLength = [int]::MaxValue
+$mapHeader = [regex]'(?m)^\[Map Data\][ \t]*\r?$'
+$mapChecks = 0; $jsonChecks = 0
+
+function Assert-MapData($original, $copy, $edit, $label) {
+    $source = $mapHeader.Match($original)
+    if (!$source.Success) { return }
+    $map = $mapHeader.Match($copy)
+    Assert-That $map.Success "$label retains [Map Data]"
+    if (!$map.Success) { return }
+
+    # Latin-1 maps one byte to one character. Ordinal equality includes every trailing byte.
+    $tail = $copy.Substring($map.Index)
+    Assert-That ($tail.Equals($original.Substring($source.Index), [StringComparison]::Ordinal)) "$label identical bytes from [Map Data] to EOF"
+    $payload = $tail.Substring($map.Length)
+    Assert-That ($payload -cnotmatch '(?m)^\[[^\]\r\n]+\][ \t]*\r?$') "$label no sections after [Map Data]"
+    $script:mapChecks++
+    if ($payload.TrimStart().StartsWith('{')) {
+        try { $null = $json.DeserializeObject($payload); $script:jsonChecks++ }
+        catch { Assert-That $false "$label invalid JSON after [Map Data]" }
+    }
+
+    $expected = @()
+    if ($edit.Vbr) { $expected += 'Tweaker_VBR' }
+    if ($edit.Pressure) { $expected += 'Tweaker_Pressure_650ms','Tweaker_Pressure' }
+    if ($edit.NeverMiss) { $expected += 'NeverMiss' }
+    elseif ($edit.Pokeball) { $expected += 'Tweaker_Pokeball' }
+    elseif ($edit.Bardpill) { $expected += 'Tweaker_Bardpill' }
+    if ($edit.Shrink) {
+        foreach ($i in 1..10) {
+            # One character and one bot per step.
+            $expected += "[^\r\n]+_S$i", "[^\r\n]+_S$i"
+        }
+        $expected += 'Tweaker_Shrink'
+    }
+    # Each appended profile must occupy its own position before the map, even on name collisions.
+    $names = [regex]::Matches($copy.Substring(0, $map.Index), '(?m)^Name=([^\r\n]+)')
+    for ($i = 0; $i -lt $expected.Count; $i++) {
+        $index = $names.Count - $expected.Count + $i
+        Assert-That ($index -ge 0 -and $names[$index].Groups[1].Value -cmatch "^$($expected[$i])\d*$") "$label $($expected[$i]) before [Map Data]"
+    }
+}
 
 function Read-PracticeText([string]$text) { [ScenarioTweaker.Scenario]::new([Text.Encoding]::UTF8.GetBytes($text)) }
 function Get-Profile($text, $type, $name) {
@@ -1154,6 +1198,7 @@ function Assert-PulseShot($scenario, $original, $contact) {
         $label = "$($scenario.Name) / $($hp * 100)% HP"
         $bytes = $scenario.Build('Pulse test', $edit, $scenario.Targets)
         $copy = $latin.GetString($bytes)
+        Assert-MapData $original $copy $edit $label
         $reload = [ScenarioTweaker.Scenario]::new($bytes)
         Assert-That ($reload.AlreadyNeverMiss -and $reload.AlreadyPressure -and $reload.IsStaticClicking -and !$reload.CanNeverMiss -and
             $reload.Damage -eq $scenario.Damage -and (Fixed-Settings $copy) -ceq (Fixed-Settings $original)) "$label reloads with intact scoring and timing"
@@ -1286,6 +1331,7 @@ function Assert-PressureCopies($scenario, $original) {
         $edit.Pressure = $true; $edit.NeverMiss = $mode.Contains('Never Miss'); $edit.Shrink = $mode.Contains('Shrink')
         $copy = $latin.GetString($scenario.Build('Test', $edit, $scenario.Targets))
         $label = "$($scenario.Name) / $mode"
+        Assert-MapData $original $copy $edit $label
         $expected = if ($edit.NeverMiss) { $slots -replace '^[^;]*','NeverMiss' } else { $slots }
         Assert-Settings (Get-Profile $copy Character $player) @{ WeaponProfileNames=$expected } "$label player"
         Assert-That ((Get-Profile $copy Weapon $gun) -ceq (Get-Profile $original Weapon $gun)) "$label keeps the original gun"
@@ -1467,13 +1513,39 @@ foreach ($i in 1..10) {
 foreach ($target in $reloadStack.Targets) { Assert-Hitbox ($stack.Substring($target.Start, $target.Length)) $target.Name }
 Write-Output 'Checked 6 generators, supported Never Miss combinations, invalid pairs, spawn slots, collisions and all 10 inherited Shrink steps'
 
+$combo = [ScenarioTweaker.Change]::new()
+$combo.Vbr = $combo.Pressure = $combo.Shrink = $combo.NeverMiss = $true
+foreach ($nl in "`n","`r`n") {
+    $ending = if ($nl -eq $lf) { '' } else { "$nl$nl" }
+    $map = "[Map Data] `t$nl{" + $nl + '  "name": "caf' + [char]0xe9 + ' [Weapon Profile]", "points": [1,2]' + $nl + '}' + $ending
+    $inputText = $sample.Replace($lf, $nl) + $nl + $map
+    $raw = [Text.Encoding]::UTF8.GetBytes($inputText)
+    $mapped = [ScenarioTweaker.Scenario]::new($raw)
+    $label = "JSON map with $($nl.Length)-byte newline"
+    foreach ($edit in $never,$combo,$order) {
+        $copy = $latin.GetString($mapped.Build('Map test', $edit, $mapped.Targets))
+        Assert-MapData ($latin.GetString($raw)) $copy $edit $label
+        $plain = $latin.GetString($static.Build('Map test', $edit, $static.Targets)).TrimEnd().Replace($lf, $nl)
+        $expected = $plain + $nl + $nl + $latin.GetString([Text.Encoding]::UTF8.GetBytes($map))
+        Assert-That ($copy.Equals($expected, [StringComparison]::Ordinal)) "$label all profiles in order, one blank line before the map"
+    }
+}
+# A broken older copy may point at a weapon appended inside the map payload.
+$broken = Read-PracticeText ($sample.Replace('BB Gun;;;;;;;','NeverMiss') + "`n[Map Data]`n{}`n[Weapon Profile]`nName=NeverMiss`nDamagePerShot=9")
+Assert-That (!$broken.IsStaticClicking -and $broken.Damage -eq 0) 'profile lookup stops at [Map Data] even in an older damaged copy'
+Write-Output 'Checked JSON map bytes and profile order with LF and CRLF, with and without a final newline'
+
 $change = New-Object ScenarioTweaker.Change
 $change.Size = 1.5; $change.Speed = 0.8
 $allowed = '^(Name|Description|(Main|Proj)BB(Height|Radius|HeadRadius|HeadOffset)|MaxSpeed|MaxCrouchSpeed|MaxAirSpeed|StopSpeed|StopSpeedThreshold|(Crouching|Air)?Acceleration|BrakingDeceleration|Gravity|JumpVelocity(Min|Max)?|AirJumpVelocity|TerminalVelocity|Flight(Velocity|Accel)(Up|Down)|JetpackThrust|JetpackMaxZVelocity|MainVelocity|UpVelocity)='
 $none = 0; $wrapped = 0; $compared = 0; $split = 0; $bounces = 0; $dash = 0
-$eligible = 0; $existing = 0; $variants = 0
+$eligible = 0; $existing = 0; $variants = 0; $combos = 0
+$mapChecks = 0; $jsonChecks = 0
 foreach ($item in $list) {
-    $s = [ScenarioTweaker.Scenario]::Load($item.Path)
+    $raw = [IO.File]::ReadAllBytes($item.Path)
+    $s = [ScenarioTweaker.Scenario]::new($raw)
+    # Wrapped files carry a length-prefixed scenario followed by unrelated wrapper bytes.
+    $original = if ($s.WasWrapped) { $latin.GetString($raw, 12, [BitConverter]::ToInt32($raw, 8)) } else { $latin.GetString($raw) }
     $picked = [ScenarioTweaker.Target[]]@($s.Targets | Where-Object Selected)
     if ($picked.Count -eq 0) { $none++; Write-Output "no target ticked by default: $($s.Name)" }
 
@@ -1485,10 +1557,10 @@ foreach ($item in $list) {
         '1wall6targets TE' { Assert-That (!$s.AlreadyPressure -and $s.CanPressure) 'unspawned target_250ms is ignored' }
         '1w1ts flick pressure' { Assert-That ($s.CanNeverMiss -and $s.Targets.Count -gt 1) 'real moving helper disabled for scoring' }
         { $_ -in 'VT PulseShot Valorant','VT PulseShot Valorant 20% Bigger','VT PulseShot Valorant Faster','1w2ts PulseShot','PulseShot Valorant Adapt' } {
-            Assert-PulseShot $s ($same -join $lf) ($s.Name -ne 'PulseShot Valorant Adapt')
+            Assert-PulseShot $s $original ($s.Name -ne 'PulseShot Valorant Adapt')
         }
         { $_ -in 'Tile Frenzy','1wall 6targets extra small','Gridshot Ultimate','rx 1w4ts vbr','rx 1w4ts vbr Varied','cA voxTSs smaller' } {
-            Assert-PressureCopies $s ($same -join $lf)
+            Assert-PressureCopies $s $original
         }
         { $_ -in 'Pokeball Frenzy Auto Wide Wall 4 Targets Small','Pokeball 1w4ts 30%' } {
             Assert-That ($s.AlreadyPokeball -and $s.HoldToFire -and $s.CanNeverMiss -and !$s.CanBardpill) "real automatic $($s.Name)"
@@ -1513,10 +1585,12 @@ foreach ($item in $list) {
         $variantEdit.$mode = $true
         $variantEdit.NeverMiss = $s.CanNeverMiss -and $mode -ne 'Bardpill'
         $variantBytes = $s.Build('Variant', $variantEdit, $picked)
+        $variantText = $latin.GetString($variantBytes)
+        Assert-MapData $original $variantText $variantEdit "$($s.Name) / $mode"
         $variant = [ScenarioTweaker.Scenario]::new($variantBytes)
         Assert-That ($variant."Already$mode" -and !$variant."Can$mode" -and
             $variant.AlreadyNeverMiss -eq ($variantEdit.NeverMiss -or $s.AlreadyNeverMiss) -and
-            (Fixed-Settings ($latin.GetString($variantBytes))) -ceq (Fixed-Settings ($same -join $lf))) "$($s.Name) reloads $mode and keeps scoring, clock and Never Miss"
+            (Fixed-Settings $variantText) -ceq (Fixed-Settings ($same -join $lf))) "$($s.Name) reloads $mode and keeps scoring, clock and Never Miss"
         $variants++
     }
     if ($s.CanNeverMiss) {
@@ -1526,6 +1600,12 @@ foreach ($item in $list) {
         Assert-That ($again.IsStaticClicking -and $again.HoldToFire -eq $s.HoldToFire -and $again.AlreadyNeverMiss -and !$again.CanNeverMiss -and $again.MadeByTweaker -and $again.Damage -eq $s.Damage -and
             $again.ShotGap -eq $s.ShotGap) "$($s.Name) keeps damage and timing, reloads as Never Miss"
         $copyText = $latin.GetString($built)
+        Assert-MapData $original $copyText $never "$($s.Name) / Never Miss"
+        if ($s.CanVbr -and $s.CanPressure -and $s.CanShrink) {
+            $combined = $latin.GetString($s.Build('Combined', $combo, $picked))
+            Assert-MapData $original $combined $combo "$($s.Name) / VBR Pressure Shrink Never Miss"
+            $combos++
+        }
         if ($s.Name -in 'Gridshot Ultimate','fuglaaPressure','Tile Frenzy','Pressure Aiming - 7 Targets','Pressure Aiming - 10 Targets') {
             Assert-Disarmed $copyText $s.Name
             Write-Output "Checked standalone Never Miss disarms bots in $($s.Name)"
@@ -1550,7 +1630,7 @@ foreach ($item in $list) {
     if ($s.WasWrapped) { $wrapped++ }
     else {
         # An unchanged copy must equal the original except for name and credit.
-        $orig = $latin.GetString([IO.File]::ReadAllBytes($item.Path)) -split "`n"
+        $orig = $original -split "`n"
         $d = @(Compare-Object $orig $same -CaseSensitive | Where-Object { $_.InputObject -notmatch '^(\xEF\xBB\xBF)?(Name|Description)=' })
         Assert-That ($d.Count -eq 0) "$($s.Name): unrelated lines changed"
     }
@@ -1613,6 +1693,7 @@ foreach ($item in $list) {
 }
 Write-Output "Never Miss: $eligible real eligible scenarios rebuilt in memory, $existing existing variants refused"
 Write-Output "Static modes: $variants eligible generator combinations rebuilt and reloaded across the library"
+Write-Output "Map Data: $mapChecks real copies checked through EOF, $jsonChecks JSON payloads parsed, $combos combined VBR Pressure Shrink Never Miss copies"
 Write-Output "wrapped files: $wrapped, changed lines checked: $compared, scenarios with nothing ticked: $none, player and bots separated: $split, bounce and flight numbers checked: $bounces, dash speeds changed: $dash"
 
 # Saving: never overwrites, and bad names are refused.

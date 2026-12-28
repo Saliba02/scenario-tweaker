@@ -442,9 +442,13 @@ namespace ScenarioTweaker
         }
 
         const string BotSection = @"(?ms)^\[Bot Profile\]\r?\n.*?(?=^\[|\z)";
+        static readonly Regex MapHeader = new Regex(@"(?m)^\[Map Data\][ \t]*\r?$");
 
         static MatchCollection Sections(string name, string source)
         {
+            // Older broken copies can have a weapon after the map. The game cannot use it.
+            Match map = MapHeader.Match(source);
+            if (map.Success) source = source.Substring(0, map.Index);
             return Regex.Matches(source, @"(?ms)^\[" + name + @"\]\r?\n.*?(?=^\[|\z)");
         }
 
@@ -503,7 +507,8 @@ namespace ScenarioTweaker
         static string AppendProfile(string original, string copy)
         {
             string newline = original.Contains("\r\n") ? "\r\n" : "\n";
-            return original.TrimEnd('\r', '\n') + newline + newline + copy;
+            original = original.TrimEnd('\r', '\n');
+            return original.Length == 0 ? copy : original + newline + newline + copy;
         }
 
         static string SyncHitbox(string block)
@@ -848,6 +853,10 @@ namespace ScenarioTweaker
                     moved.ContainsKey(m.Groups[1].Value.Trim()) ? "CharacterProfile=" + moved[m.Groups[1].Value.Trim()] : m.Value));
             result = Dashes(result, picked, change.Speed);
             string head = Head(text), body = result.Substring(head.Length);
+            // KovaaK's reads everything from [Map Data] to EOF as the map payload.
+            Match map = change.HasStaticMode ? MapHeader.Match(body) : Match.Empty;
+            string mapData = map.Success ? body.Substring(map.Index) : "";
+            if (map.Success) body = body.Substring(0, map.Index);
             if (change.Vbr || change.Pressure)
             {
                 var characters = Names(scoredCharacters.Select(n => moved.ContainsKey(n) ? moved[n] : n));
@@ -857,6 +866,7 @@ namespace ScenarioTweaker
             // Shrink copies the final equipment, health and matched hitboxes into each step.
             if (change.Pokeball || change.Bardpill || change.NeverMiss) body = PlayerWeapon(body, change);
             if (change.Shrink) body = AddShrink(body, ref head);
+            if (mapData.Length > 0) body = AppendProfile(body, mapData);
             if (change.Adaptive)
                 head = SetFields(head, new Dictionary<string, string> {
                     { "IsTargetSizeActive", "true" }, { "IsHeightLocked", "false" }, { "PerformanceMetricType", "Accuracy" },
