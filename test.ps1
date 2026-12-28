@@ -825,7 +825,8 @@ $json.MaxJsonLength = [int]::MaxValue
 $mapHeader = [regex]'(?m)^\[Map Data\][ \t]*\r?$'
 $mapChecks = 0; $jsonChecks = 0
 
-function Assert-MapData($original, $copy, $edit, $label) {
+function Assert-MapData($original, $copy, $edit, $label, [switch]$CheckRange) {
+    Assert-That ((Fixed-Settings $copy).Equals((Fixed-Settings $original), [StringComparison]::Ordinal)) "$label identical scoring, clock and MapScale bytes"
     $source = $mapHeader.Match($original)
     if (!$source.Success) { return }
     $map = $mapHeader.Match($copy)
@@ -839,8 +840,9 @@ function Assert-MapData($original, $copy, $edit, $label) {
     Assert-That ($payload -cnotmatch '(?m)^\[[^\]\r\n]+\][ \t]*\r?$') "$label no sections after [Map Data]"
     $script:mapChecks++
     if ($payload.TrimStart().StartsWith('{')) {
-        try { $null = $json.DeserializeObject($payload); $script:jsonChecks++ }
-        catch { Assert-That $false "$label invalid JSON after [Map Data]" }
+        try { $geometry = $json.DeserializeObject($payload); $script:jsonChecks++ }
+        catch { Assert-That $false "$label invalid JSON after [Map Data]"; return }
+        if ($CheckRange) { Assert-NeverMissRange $copy $geometry $label }
     }
 
     $expected = @()
@@ -989,9 +991,9 @@ $never.Health = 1
 $settings = @{
     Type='Projectile'; Category='SemiAuto'; ShotsPerClick='1'; MuzzleVelocityMin='X=1000000.000 Y=0.000 Z=0.000'
     MuzzleVelocityMax='X=1000000.000 Y=0.000 Z=0.000'; InheritOwnerVelocity='0.0'; OriginOffset='X=0.000 Y=0.000 Z=0.000'
-    GravityScale='0.0'; MaxTravelTime='10.0'; DamageFalloffStartDistance='1000000.0'; DamageFalloffStopDistance='1000000.0'
+    GravityScale='0.0'; MaxTravelTime='0.25'; DamageFalloffStartDistance='1000000.0'; DamageFalloffStopDistance='1000000.0'
     DamageAtMaxRange='1.25'; MagazineMax='0'; AmmoPerShot='1'; AmmoReloadedOnKill='0'; CancelReloadOnKill='false'
-    Explosive='true'; Radius='10000.0'; SelfDamageMultiplier='10.0'; ExplodesOnContactWithEnemy='false'; DelayAfterEnemyContact='0.0'
+    Explosive='true'; Radius='1000000.0'; SelfDamageMultiplier='10.0'; ExplodesOnContactWithEnemy='false'; DelayAfterEnemyContact='0.0'
     ExplodesOnContactWithWorld='false'; DelayAfterWorldContact='0.0'; ExplodesOnNextAttack='false'; DelayAfterSpawn='0.0'
     BlockedByWorld='false'; BounceOffWorld='false'; BounceCount='0'; Pierces='false'; ProjectileEnemyHitRadius='0.1'
     ProjectileWorldHitRadius='0.0'; ProjectileAcceleration='0.0'; HomingProjectileAcceleration='0.0'; DelayBeforeShot='0.0'
@@ -1100,8 +1102,59 @@ function Assert-Settings($block, $expected, $label) {
     }
 }
 function Fixed-Settings($text) {
-    (($text -split '\r?\n') -match '^(Timelimit|Timescale|\w*TimeDilation\w*|Score\w+|MultSqrtAcc)=') -join '|'
+    # Keep line endings as well as the original numeric strings.
+    [regex]::Matches($text, '(?im)^(Timelimit|Timescale|MapScale|\w*TimeDilation\w*|\w*Score\w*|MBS\w*|MultSqrtAcc|EnableOverDamage)=[^\r\n]*\r?\n?') -join ''
 }
+
+function Assert-NeverMissRange($copy, $geometry, $label) {
+    $player = Get-Profile $copy Character (Get-Setting $copy PlayerProfile)
+    $gun = Get-Profile $copy Weapon ((Get-Setting $player WeaponProfileNames).Split(';')[0])
+    Assert-Settings $gun @{ Radius='1000000.0'; MaxTravelTime='0.25'
+        MuzzleVelocityMin=$settings.MuzzleVelocityMin; MuzzleVelocityMax=$settings.MuzzleVelocityMax } $label
+    $radius = [double](Get-Setting $gun Radius)
+    $speed = [double]([regex]::Match((Get-Setting $gun MuzzleVelocityMin), '^X=([\d.]+)').Groups[1].Value)
+    $travel = $speed * [double](Get-Setting $gun MaxTravelTime)
+    Assert-That ($travel -eq 250000 -and $travel -lt $radius) "$label even an open-sky miss expires inside the blast radius"
+
+    $scale = [double](Get-Setting $copy MapScale)
+    $team = [int](Get-Setting $copy PlayerTeam)
+    $starts = @(foreach ($object in $geometry.objects) {
+        if ($object.name -eq 'SpawnPoint' -and (($object.properties | Where-Object name -eq 'TeamMask').value -band $team)) {
+            ,([double[]]$object.location.Split(','))
+        }
+    })
+    Assert-That ($scale -gt 0 -and $starts.Count -gt 0) "$label has a scale and a player spawn"
+    $farthest = 0.0; $extent = 0.0
+    foreach ($object in $geometry.objects) {
+        $point = [double[]]$object.location.Split(',')
+        $size = [double[]]$object.scale.Split(',')
+        # Allow a full box diagonal from the pivot for rotated walls and spawn volumes.
+        $padding = if ($object.name -eq 'SpawnPoint') { 0 } else {
+            100 * [Math]::Sqrt($size[0]*$size[0] + $size[1]*$size[1] + $size[2]*$size[2])
+        }
+        foreach ($origin in $starts) {
+            $x = $point[0] - $origin[0]; $y = $point[1] - $origin[1]; $z = $point[2] - $origin[2]
+            $distance = $scale * [Math]::Sqrt($x*$x + $y*$y + $z*$z)
+            if ($distance -gt $travel) {
+                # Two Gridshot maps have remote wall pivots beyond projectile lifetime, even beyond radius.
+                Assert-That ($object.type -eq 'brush' -and $point[0] -in -1024000,-924000 -and
+                    (Get-Setting $copy MapName) -in 'TileFrenzy_02x.json','gridshot vertical 382 spacing.json' -and
+                    $travel -lt $radius) "$label only the known distant Gridshot walls use the open-sky timeout"
+                Write-Output "$label wall at $([Math]::Round($distance)) units exceeds travel, timeout at $travel inside radius $radius"
+            } else {
+                $farthest = [Math]::Max($farthest, $distance)
+                $extent = [Math]::Max($extent, $distance + $scale * $padding)
+            }
+        }
+    }
+    Assert-That ($farthest -gt 0 -and $extent -lt $travel -and $extent -lt $radius) "$label scaled spawns and walls ($extent) inside travel and radius"
+    if ((Get-Setting $copy MapName) -eq 'cube_1wall.json' -and $scale -eq 10) {
+        Assert-That ($farthest -ge 20480) "$label measured the long PulseShot shot from the player spawn"
+    }
+    if ($farthest -gt 10000) { Write-Output "$label farthest in-range object at $([Math]::Round($farthest)) units, including extents up to $([Math]::Ceiling($extent))" }
+    $script:rangeChecks++
+}
+
 $automatic = Read-PracticeText ($sample.Replace('Category=SemiAuto','Category=FullyAuto'))
 $automaticCopy = [ScenarioTweaker.Scenario]::new($automatic.Build('Auto', $never, $automatic.Targets))
 Assert-That ($automatic.AlreadyPokeball -and $automatic.CanNeverMiss -and !$automatic.CanBardpill -and !$automatic.CanPokeball -and
@@ -1172,7 +1225,7 @@ $pressureSource = Read-PracticeText $balloons
 $safe = $latin.GetString($pressureSource.Build('Safe', $never, $pressureSource.Targets))
 Assert-That ((Get-Setting (Get-Profile $safe Weapon 'Mutual Annihilation') Radius) -ceq '3.0' -and
     (Get-Setting (Get-Profile $safe Weapon Unattached) Radius) -ceq '10000.0' -and
-    (Get-Setting (Get-Profile $safe Weapon NeverMiss) Radius) -ceq '10000.0' -and
+    (Get-Setting (Get-Profile $safe Weapon NeverMiss) Radius) -ceq '1000000.0' -and
     (Fixed-Settings $safe) -ceq (Fixed-Settings $balloons)) 'only bot explosives are limited on Pressure with Never Miss'
 
 function Assert-Disarmed($copy, $label) {
@@ -1183,6 +1236,20 @@ function Assert-Disarmed($copy, $label) {
         Assert-Settings $bot @{ WeaponsProfileNames='' } "$label / $name"
         Assert-Settings (Get-Profile $copy Character (Get-Setting $bot CharacterProfile)) @{ WeaponProfileNames='' } "$label / $name"
     }
+}
+
+function Assert-ContactDamage($player, $gun, $pop, [decimal]$botHp, [decimal]$minHp, $label) {
+    # Compare the actual decimal values written to the file, including the edge of each blast.
+    $chip = [decimal](Get-Setting $pop DamageAtCenter)
+    $playerHp = [decimal](Get-Setting $player MaxHealth)
+    $splash = [decimal](Get-Setting $gun DamageAtCenter)
+    $self = $chip * [decimal](Get-Setting $pop SelfDamageMultiplier)
+    Assert-That ($chip -gt 0 -and $chip -eq [decimal](Get-Setting $pop DamageAtEdge) -and
+        $self -gt $botHp -and $self -ge $botHp * 1.1d) "$label contact pops the balloon with at least 10% margin"
+    Assert-That ($chip * 3 -lt $playerHp -and [decimal](Get-Setting $player HealthRegenPerSec) -eq $playerHp * 100 -and
+        (Get-Setting $player HealthRegenDelay) -ceq '0.0') "$label player survives three contacts and heals fully in 10 ms"
+    Assert-That ($splash -eq [decimal](Get-Setting $gun DamageAtEdge) -and $splash -lt $minHp -and
+        $splash * [decimal](Get-Setting $gun SelfDamageMultiplier) -gt $playerHp) "$label a miss kills the player and spares the weakest bot"
 }
 
 function Assert-PulseShot($scenario, $original, $contact) {
@@ -1222,13 +1289,13 @@ function Assert-PulseShot($scenario, $original, $contact) {
             $splash -eq [double](Get-Setting $gun DamageAtEdge) -and $splash -lt $botHp -and $splash * 10 -gt $playerHp) "$label one miss kills only the player"
         if ($contact) {
             $pop = Get-Profile $copy Weapon killa
-            $chip = [double](Get-Setting $pop DamageAtCenter)
             Assert-Settings $pop @{ DamagePerShot='0.0'; SelfDamageMultiplier='10.0'; Explosive='true'; ExplodesOnContactWithEnemy='true' } "$label contact"
-            Assert-That ((Get-Setting $bot WeaponProfileNames).Split(';')[0] -eq 'killa' -and (Get-Setting $copy WeaponsProfileNames).Split(';')[0] -eq 'killa' -and
-                $chip -eq [double](Get-Setting $pop DamageAtEdge) -and $chip * 10 -ge $botHp -and $chip * 80 -eq $playerHp -and
-                $playerHp -eq $botHp * 8 -and $splash -eq $botHp * 0.9) "$label equipped balloon pops, 79 simultaneous contacts are survivable"
-            Assert-That ([double](Get-Setting $player HealthRegenPerSec) -eq $playerHp * 10 -and
-                (Get-Setting $player HealthRegenDelay) -ceq '0.0') "$label heals contact damage immediately"
+            Assert-That ((Get-Setting $bot WeaponProfileNames).Split(';')[0] -eq 'killa' -and
+                (Get-Setting $copy WeaponsProfileNames).Split(';')[0] -eq 'killa') "$label balloon keeps its contact weapon"
+            Assert-ContactDamage $player $gun $pop $botHp $botHp $label
+            Assert-That ([decimal](Get-Setting $pop DamageAtCenter) -eq [decimal]$botHp * 0.11d -and
+                [decimal]$playerHp -eq [decimal]$botHp * 0.44d -and [decimal]$splash -eq [decimal]$botHp * 0.055d -and
+                $splash -le $botHp * 0.1) "$label miss splashes only 5.5% of balloon HP"
             Assert-That ((Get-Profile $copy 'Melee Ability' 'hurt thing') -ceq (Get-Profile $original 'Melee Ability' 'hurt thing')) "$label preserves player melee"
         } else {
             Assert-Settings (Get-Profile $copy 'Melee Ability' Melee) @{ HurtboxDamage='0.0' } "$label harmless melee"
@@ -1268,6 +1335,38 @@ HurtboxDamage=1.0
 '@
 Assert-PulseShot (Read-PracticeText $popSource) $popSource $true
 Assert-PulseShot (Read-PracticeText $meleeSource) $meleeSource $false
+
+$weakHelper = $popSource + $lf + @'
+[Bot Profile]
+Name=Helper
+CharacterProfile=Weak
+DisableScoring=true
+[Character Profile]
+Name=Weak
+MaxHealth=1.0
+MainBBRadius=1.0
+'@
+foreach ($case in @(
+    @{ Label='50 HP with 1 HP helper'; Text=$weakHelper; Bot=50; Min=1; Player='8.0'; Chip='2.0'; Mult='28.0'; Splash='0.9' },
+    @{ Label='0.01 HP'; Text=$popSource.Replace('MaxHealth=50.0','MaxHealth=0.01'); Bot=0.01; Min=0.01; Player='0.01'; Chip='0.0011'; Mult='10.0'; Splash='0.005' }
+)) {
+    $source = Read-PracticeText $case.Text
+    $copy = $latin.GetString($source.Build('Contact', $never, $source.Targets))
+    $player = Get-Profile $copy Character Pilot
+    $gun = Get-Profile $copy Weapon NeverMiss
+    $pop = Get-Profile $copy Weapon killa
+    Assert-Settings $player @{ MaxHealth=$case.Player } $case.Label
+    Assert-Settings $pop @{ DamageAtCenter=$case.Chip; SelfDamageMultiplier=$case.Mult } $case.Label
+    Assert-Settings $gun @{ DamageAtCenter=$case.Splash } $case.Label
+    Assert-ContactDamage $player $gun $pop $case.Bot $case.Min $case.Label
+}
+foreach ($tinyHp in '0.00001','0.0001') {
+    $source = Read-PracticeText ($popSource.Replace('MaxHealth=50.0',"MaxHealth=$tinyHp"))
+    $pop = Get-Profile ($latin.GetString($source.Build('Tiny', $never, $source.Targets))) Weapon killa
+    $chip = [decimal](Get-Setting $pop DamageAtCenter)
+    Assert-That ($chip -gt 0 -and $chip * [decimal](Get-Setting $pop SelfDamageMultiplier) -ge [decimal]$tinyHp * 1.1d) "contact still pops $tinyHp HP after rounding"
+}
+Write-Output 'Checked mixed and tiny contact damage, including five-decimal rounding'
 foreach ($invalid in 'MainVelocity=-1','MainVelocity=0','MainVelocitySetToMovementKeys=true','UpVelocity=1','AIMinTargDist=0','AIDamageReaction=true') {
     $bad = Read-PracticeText ($pulse -replace ("(?m)^" + $invalid.Split('=')[0] + "=[^\r\n]*"),$invalid)
     Assert-That (!$bad.IsStaticClicking -and !$bad.CanNeverMiss) "reject single move with $invalid"
@@ -1275,7 +1374,7 @@ foreach ($invalid in 'MainVelocity=-1','MainVelocity=0','MainVelocitySetToMoveme
 foreach ($key in 'WeaponProfileNames','WeaponsProfileNames') {
     $single = Read-PracticeText ($popSource.Replace("$key=killa;;;;;;;", "$key="))
     $oneSlot = $latin.GetString($single.Build('Single', $never, $single.Targets))
-    Assert-Settings (Get-Profile $oneSlot Weapon killa) @{ DamageAtCenter='5.0'; DamagePerShot='0.0' } "contact without $key"
+    Assert-Settings (Get-Profile $oneSlot Weapon killa) @{ DamageAtCenter='5.5'; DamagePerShot='0.0' } "contact without $key"
     Assert-That ([regex]::Matches($oneSlot, '(?m)^Weapons?ProfileNames=killa;').Count -eq 1) "no extra contact slot without $key"
 }
 foreach ($ordinary in $popSource.Replace('Explosive=true','Explosive=false'), $popSource.Replace('ExplodesOnContactWithEnemy=true','ExplodesOnContactWithEnemy=false'),
@@ -1313,10 +1412,10 @@ $mixedCopy = $latin.GetString($mixedSource.Build('Mixed', $never, $mixedSource.T
 $botGun = (Get-Setting (Get-Profile $mixedCopy Bot Ball) WeaponsProfileNames).Split(';')[0]
 Assert-That ($botGun -and $botGun -ne 'killa' -and (Get-Profile $mixedCopy Weapon killa) -ceq (Get-Profile $mixed Weapon killa) -and
     (Get-Profile $mixedCopy 'Melee Ability' 'hurt thing') -ceq (Get-Profile $mixed 'Melee Ability' 'hurt thing')) 'shared weapon cloned and player melee unchanged'
-Assert-Settings (Get-Profile $mixedCopy Weapon $botGun) @{ DamageAtCenter='0.008'; DamageAtEdge='0.008'; SelfDamageMultiplier='12500.0'; DamagePerShot='0.0' } 'strongest balloon pops despite weak helper'
+Assert-Settings (Get-Profile $mixedCopy Weapon $botGun) @{ DamageAtCenter='0.02'; DamageAtEdge='0.02'; SelfDamageMultiplier='5500.0'; DamagePerShot='0.0' } 'strongest balloon pops despite weak helper'
 Assert-Settings (Get-Profile $mixedCopy Character Large) @{ WeaponProfileNames="$botGun;" } 'only the cloned contact weapon remains'
 Assert-Settings (Get-Profile $mixedCopy Character Dot) @{ WeaponProfileNames='' } 'bot override keeps contact, strips stray gun'
-Assert-Settings (Get-Profile $mixedCopy Character Pilot) @{ MaxHealth='0.08'; WeaponProfileNames='NeverMiss;BB Gun'; HealthRegenPerSec='0.8' } 'weak helper sets player health'
+Assert-Settings (Get-Profile $mixedCopy Character Pilot) @{ MaxHealth='0.08'; WeaponProfileNames='NeverMiss;BB Gun'; HealthRegenPerSec='8.0' } 'weak helper sets player health'
 Assert-Settings (Get-Profile $mixedCopy Weapon NeverMiss) @{ DamageAtCenter='0.009'; DamageAtEdge='0.009' } 'weak helper survives splash'
 Assert-Settings (Get-Profile $mixedCopy Bot Unused) @{ WeaponsProfileNames='Auto' } 'unspawned bot keeps equipment'
 Assert-Settings (Get-Profile $mixedCopy Character Tiny) @{ WeaponProfileNames='Auto' } 'unspawned character keeps equipment'
@@ -1539,7 +1638,7 @@ $change = New-Object ScenarioTweaker.Change
 $change.Size = 1.5; $change.Speed = 0.8
 $allowed = '^(Name|Description|(Main|Proj)BB(Height|Radius|HeadRadius|HeadOffset)|MaxSpeed|MaxCrouchSpeed|MaxAirSpeed|StopSpeed|StopSpeedThreshold|(Crouching|Air)?Acceleration|BrakingDeceleration|Gravity|JumpVelocity(Min|Max)?|AirJumpVelocity|TerminalVelocity|Flight(Velocity|Accel)(Up|Down)|JetpackThrust|JetpackMaxZVelocity|MainVelocity|UpVelocity)='
 $none = 0; $wrapped = 0; $compared = 0; $split = 0; $bounces = 0; $dash = 0
-$eligible = 0; $existing = 0; $variants = 0; $combos = 0
+$eligible = 0; $existing = 0; $variants = 0; $combos = 0; $rangeChecks = 0
 $mapChecks = 0; $jsonChecks = 0
 foreach ($item in $list) {
     $raw = [IO.File]::ReadAllBytes($item.Path)
@@ -1600,7 +1699,11 @@ foreach ($item in $list) {
         Assert-That ($again.IsStaticClicking -and $again.HoldToFire -eq $s.HoldToFire -and $again.AlreadyNeverMiss -and !$again.CanNeverMiss -and $again.MadeByTweaker -and $again.Damage -eq $s.Damage -and
             $again.ShotGap -eq $s.ShotGap) "$($s.Name) keeps damage and timing, reloads as Never Miss"
         $copyText = $latin.GetString($built)
-        Assert-MapData $original $copyText $never "$($s.Name) / Never Miss"
+        $before = $rangeChecks
+        Assert-MapData $original $copyText $never "$($s.Name) / Never Miss" -CheckRange
+        if ((Get-Setting $original MapName) -like '*.json') {
+            Assert-That ($rangeChecks -eq $before + 1) "$($s.Name) checked JSON geometry"
+        }
         if ($s.CanVbr -and $s.CanPressure -and $s.CanShrink) {
             $combined = $latin.GetString($s.Build('Combined', $combo, $picked))
             Assert-MapData $original $combined $combo "$($s.Name) / VBR Pressure Shrink Never Miss"
@@ -1617,8 +1720,6 @@ foreach ($item in $list) {
                 Assert-Settings (Get-Profile $copyText Aim $aim) @{ ShootFOV='0.0' } "$($s.Name) keeps the balloon's firing angle at zero"
             }
         }
-        $fixed = '^(Time(limit|scale)|Score\w+|MultSqrtAcc)='
-        Assert-That ((($same -match $fixed) -join $lf) -ceq ((($copyText -split $lf) -match $fixed) -join $lf)) "$($s.Name) preserves timer and scoring"
         foreach ($target in $again.Targets | Where-Object Selected) {
             Assert-Hitbox ($copyText.Substring($target.Start, $target.Length)) "$($s.Name) / $($target.Name)"
         }
@@ -1692,6 +1793,7 @@ foreach ($item in $list) {
     }
 }
 Write-Output "Never Miss: $eligible real eligible scenarios rebuilt in memory, $existing existing variants refused"
+Write-Output "Never Miss range: $rangeChecks eligible JSON maps checked from every player spawn"
 Write-Output "Static modes: $variants eligible generator combinations rebuilt and reloaded across the library"
 Write-Output "Map Data: $mapChecks real copies checked through EOF, $jsonChecks JSON payloads parsed, $combos combined VBR Pressure Shrink Never Miss copies"
 Write-Output "wrapped files: $wrapped, changed lines checked: $compared, scenarios with nothing ticked: $none, player and bots separated: $split, bounce and flight numbers checked: $bounces, dash speeds changed: $dash"

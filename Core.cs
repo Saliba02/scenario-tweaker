@@ -674,18 +674,19 @@ namespace ScenarioTweaker
             return health;
         }
 
-        static string ContactWeapons(string body, Dictionary<string, double> health, double playerHp,
+        // Multiply before dividing so 50 HP needs exactly 55 damage, not 55.00000000000001.
+        static double ContactSelfDamage(double hp) { return hp * 11 / 10; }
+
+        static string ContactWeapons(string body, Dictionary<string, double> health, double limit,
             HashSet<string> playerGuns, Dictionary<string, string> keep)
         {
-            double maxChip = health.Values.Max() / 10;
-            double limit = maxChip >= playerHp * 0.5 ? playerHp * 0.1 : maxChip;
             var used = ProfileNames(body, "Weapon");
             return Edit(body, "Weapon", Names(health.Keys), weapon => {
                 string name = Value(weapon, "Name");
-                double hp = health[name];
+                double targetSelf = ContactSelfDamage(health[name]);
                 // Base the multiplier on the damage the game will actually read after rounding.
-                double damage = Math.Round(Math.Min(hp / 10, limit), 5);
-                double multiplier = damage * 10 >= hp ? 10 : Math.Ceiling(hp / Math.Max(0.001, damage));
+                double damage = Math.Max(0.00001, Math.Round(Math.Min(targetSelf / 10, limit), 5));
+                double multiplier = damage * 10 >= targetSelf ? 10 : Math.Ceiling(targetSelf / damage);
                 bool shared = playerGuns.Contains(name);
                 keep[name] = shared ? Unique(used, "Tweaker_Contact") : name;
                 string tuned = SetFields(weapon, new Dictionary<string, string> {
@@ -737,11 +738,14 @@ namespace ScenarioTweaker
                 var health = HealthByContactWeapon(body, active, scored);
                 if (health.Count > 0)
                 {
-                    playerHp = Math.Max(0.01, minHp * 8);
-                    splash = Math.Max(0.005, minHp * 0.9);
-                    playerFields["HealthRegenPerSec"] = Format(playerHp * 10);
+                    // Survive three contacts, but die to a single miss even at the edge of the blast.
+                    double idealChip = ContactSelfDamage(health.Values.Max()) / 10;
+                    playerHp = Math.Max(0.01, Math.Min(minHp * 8, idealChip * 4));
+                    double limit = Math.Min(idealChip, playerHp * 0.25);
+                    splash = Math.Max(0.005, Math.Min(minHp * 0.9, playerHp * 0.125));
+                    playerFields["HealthRegenPerSec"] = Format(playerHp * 100);
                     playerFields["HealthRegenDelay"] = "0.0";
-                    body = ContactWeapons(body, health, playerHp, playerGuns, keep);
+                    body = ContactWeapons(body, health, limit, playerGuns, keep);
                 }
             }
             playerFields["MaxHealth"] = Format(playerHp);
@@ -791,10 +795,10 @@ namespace ScenarioTweaker
                 { "Type", "Projectile" }, { "Category", automatic ? "FullyAuto" : "SemiAuto" }, { "ShotsPerClick", "1" },
                 { "MuzzleVelocityMin", velocity }, { "MuzzleVelocityMax", velocity },
                 { "InheritOwnerVelocity", "0.0" }, { "OriginOffset", "X=0.000 Y=0.000 Z=0.000" },
-                { "GravityScale", "0.0" }, { "MaxTravelTime", "10.0" },
+                { "GravityScale", "0.0" }, { "MaxTravelTime", "0.25" },
                 { "DamageFalloffStartDistance", "1000000.0" }, { "DamageFalloffStopDistance", "1000000.0" },
                 { "MagazineMax", "0" }, { "AmmoPerShot", "1" }, { "AmmoReloadedOnKill", "0" }, { "CancelReloadOnKill", "false" },
-                { "Explosive", "true" }, { "Radius", "10000.0" }, { "DamageAtCenter", Format(splash) },
+                { "Explosive", "true" }, { "Radius", "1000000.0" }, { "DamageAtCenter", Format(splash) },
                 { "DamageAtEdge", Format(splash) }, { "SelfDamageMultiplier", "10.0" },
                 { "ExplodesOnContactWithEnemy", "false" }, { "DelayAfterEnemyContact", "0.0" },
                 { "ExplodesOnContactWithWorld", "false" }, { "DelayAfterWorldContact", "0.0" },
