@@ -1225,6 +1225,8 @@ foreach ($step in 2..6) {
         [Math]::Abs($r.Left * 2 + $r.Width - $w.Content.ActualWidth) -le 1 -and
         [Math]::Abs($r.Top * 2 + $r.Height - $w.Content.ActualHeight) -le 1) "no map centers step $step without a broken frame"
 }
+$null = [Windows.Input.Keyboard]::Focus($w.FindName('Search'))
+Assert-That ($w.FindName('GuideCard').IsKeyboardFocusWithin) 'without a spotlight the library cannot take focus'
 Press-Escape
 $w.FindName('Online').IsChecked = $true
 $list = $w.FindName('Scenarios')
@@ -1281,6 +1283,10 @@ function Assert-GuideStep($step, $zone) {
     Assert-That (!$card.IntersectsWith($spot) -and $card.Left -ge 8 -and $card.Top -ge 8 -and
         $card.Right -le $main.ActualWidth - 8 -and $card.Bottom -le $main.ActualHeight - 8 -and
         $w.FindName('GuideNotch').IsVisible -and ($step -ne 1 -or $card.Left -gt $spot.Right)) "$label card clears frame and window edges ($card)"
+    $overlay = $w.FindName('GuideOverlay')
+    $popover = $w.FindName('GuideCard')
+    Assert-That ($overlay.Opacity -eq 1 -and !$overlay.Effect -and $popover.Opacity -eq 1 -and
+        $popover.Children[0].RenderTransform.Value.IsIdentity) "$label overlay settles at full opacity and scale"
     $lit = [Windows.Point]::new($spot.Left+30, $spot.Top+$spot.Height/2)
     $dark = if ($step -eq 1) { [Windows.Point]::new(700,20) } else { [Windows.Point]::new(100,120) }
     $scrim = $w.FindName('GuideScrim')
@@ -1371,6 +1377,127 @@ Assert-That (!$overlay.IsVisible -and $w.Tag -eq $single -and [Windows.Input.Foc
     [IO.File]::ReadAllText($marker) -ceq 'seen=1') 'Escape restores the map, focuses Guide and marks the tour seen'
 Press $guide; Press $ticks[5]; Press-Key Right
 Assert-That (!$overlay.IsVisible) 'Right on step 6 finishes the tour'
+$w.Close()
+
+# Let WPF promote preview events to normal key events and run its command and navigation handlers.
+function Send-GuideKey([Windows.Input.Key]$code, $source = [Windows.Input.Keyboard]::FocusedElement) {
+    foreach ($event in [Windows.Input.Keyboard]::PreviewKeyDownEvent, [Windows.Input.Keyboard]::PreviewKeyUpEvent) {
+        $key = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($w), [Environment]::TickCount, $code)
+        $key.RoutedEvent = $event
+        $key.Source = $source
+        $null = [Windows.Input.InputManager]::Current.ProcessInput($key)
+    }
+}
+function Test-GuideFocus($zone) {
+    if ($card.IsKeyboardFocusWithin) { return $true }
+    if (!$zone) { return $false }
+    $focus = [Windows.Input.Keyboard]::FocusedElement
+    return $guide.IsKeyboardFocusWithin -or ($focus -and $focus.IsVisible -and $w.FindName('Main').IsKeyboardFocusWithin -and
+        (Bounds-Of ($w.FindName($zone))).Contains((Bounds-Of $focus)))
+}
+function Assert-GuideTraversal($start, $zone) {
+    foreach ($direction in 'Next','Previous','Up','Down','Left','Right','Tab','KeyUp','KeyDown','Home','End') {
+        $null = [Windows.Input.Keyboard]::Focus($start)
+        $safe = $start.IsKeyboardFocused
+        foreach ($i in 1..12) {
+            if (!$safe) { break }
+            if ($direction -like 'Key*') { Send-GuideKey ($direction.Substring(3)) }
+            elseif ($direction -in 'Tab','Home','End') { Send-GuideKey $direction }
+            else {
+                $request = [Windows.Input.TraversalRequest]::new($direction)
+                $null = [Windows.Input.Keyboard]::FocusedElement.MoveFocus($request)
+            }
+            $safe = Test-GuideFocus $zone
+        }
+        Assert-That $safe "$direction from $($start.Name) stays in the card or the lit area"
+    }
+}
+function Assert-BlockedCreate($step) {
+    $null = [Windows.Input.Keyboard]::Focus($create)
+    Assert-That ($create.IsEnabled -and !$create.IsKeyboardFocused) "step $step refuses focus on enabled, dimmed Create"
+    foreach ($key in 'Enter','Space') {
+        $null = [Windows.Input.Keyboard]::Focus($w.FindName('GuideSkip'))
+        Send-GuideKey $key $create
+        Assert-That $next.IsKeyboardFocused "step $step redirects a stray $key on Create back to Next"
+    }
+    $onClick.Invoke($create, $null)
+    Assert-That ($create.IsEnabled -and [IO.Directory]::GetFiles($lib.ScenarioFolder, '*.sce').Count -eq $initial) "step $step blocks Enter, Space and direct Create without writing any copies"
+}
+
+# Make Delete as well as Create a real, enabled focus target in a small practice library.
+$lib = [ScenarioTweaker.Library]::new((Join-Path $tmp 'tour-keys'))
+$null = New-Item -ItemType Directory -Force $lib.WorkshopFolder
+Add-PracticeScenario 'Moving'
+Add-PracticeScenario '1w3ts reload' -speed '0.0' -targets 3 -category SemiAuto
+$moving = [ScenarioTweaker.Scenario]::Load((Join-Path $lib.WorkshopFolder 'Moving.sce'))
+$null = $lib.SaveCopy($moving, 'Editable', [ScenarioTweaker.Change]::new(), $moving.Targets)
+$initial = [IO.Directory]::GetFiles($lib.ScenarioFolder, '*.sce').Count
+Open-GuideWindow
+$guide = $w.FindName('GuideButton'); $card = $w.FindName('GuideCard'); $next = $w.FindName('GuideNext')
+$ticks = $w.FindName('GuideTicks').Children; $action = $w.FindName('GuideAction')
+$create = $w.FindName('Create'); $upload = $w.FindName('Upload'); $slider = $w.FindName('SizeSlider')
+$onClick = $create.GetType().GetMethod('OnClick', [Reflection.BindingFlags]'Instance,NonPublic')
+Open-Local Editable
+$w.FindName('SizeBox').Text = '132'
+Assert-That ($create.IsEnabled -and $w.FindName('Delete').IsEnabled) 'keyboard test starts with both file actions enabled'
+Press $guide; Wait-Ui 250
+Assert-GuideTraversal ($w.FindName('Search')) LibraryPane
+foreach ($control in $slider, $w.FindName('HealthChips').Children[0], $w.FindName('Delete')) {
+    $null = [Windows.Input.Keyboard]::Focus($control)
+    Assert-That ($control.IsEnabled -and !$control.IsKeyboardFocused -and (Test-GuideFocus LibraryPane)) "step 1 blocks $($control.Name) $($control.Content)"
+}
+Assert-BlockedCreate 1
+Press $ticks[1]; $w.UpdateLayout()
+Assert-BlockedCreate 2
+Press $ticks[2]; Wait-Ui 250
+Assert-GuideTraversal $next
+foreach ($control in 'Dithered','Delete','Search') {
+    $null = [Windows.Input.Keyboard]::Focus($w.FindName($control))
+    Assert-That $card.IsKeyboardFocusWithin "step 3 blocks focus on $control"
+}
+Assert-BlockedCreate 3
+$null = [Windows.Input.Keyboard]::Focus($slider)
+Send-GuideKey Right
+Assert-That ($slider.IsKeyboardFocused -and $slider.Value -eq 133 -and $ticks[2].Tag -eq 'active') 'Right increases a lit slider by 1% on step 3'
+Send-GuideKey Left
+Assert-That ($slider.Value -eq 132 -and $ticks[2].Tag -eq 'active') 'Left decreases a lit slider by 1% on step 3'
+Press $next
+Wait-For { $action.IsVisible } 5
+Assert-That ($next.IsKeyboardFocused -and $action.Content -ceq 'Try it on a static map') 'step 4 takes focus back from the now dimmed slider'
+Press $action; Wait-Ui 250
+$miss = $w.FindName('NeverMiss')
+$null = [Windows.Input.Keyboard]::Focus($miss)
+$miss.GetType().GetMethod('OnClick', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($miss, $null)
+Assert-That ($miss.IsKeyboardFocused -and $miss.IsChecked -and $create.IsEnabled) 'lit Never Miss enables Create in the static demo'
+Assert-GuideTraversal $miss StaticStrip
+$null = [Windows.Input.Keyboard]::Focus($miss)
+Send-GuideKey Down
+Assert-That ($card.IsKeyboardFocusWithin -and $ticks[3].Tag -eq 'active') 'Down at the edge of the static strip returns to the card'
+Assert-BlockedCreate 4
+Press $ticks[4]; $w.UpdateLayout()
+Assert-BlockedCreate 5
+Press $ticks[5]; $w.UpdateLayout()
+$null = [Windows.Input.Keyboard]::Focus($create)
+Assert-That $create.IsKeyboardFocused 'step 6 allows focus on lit Create'
+Send-GuideKey Enter
+Assert-That ([IO.Directory]::GetFiles($lib.ScenarioFolder, '*.sce').Count -eq ($initial + 1)) 'Enter on lit Create saves exactly one practice copy'
+Press $guide
+
+Open-Local Moving
+$w.FindName('SizeBox').Text = '140'
+Press $create
+$savedName = $upload.ToolTip
+Assert-That ($upload.IsEnabled -and $savedName) 'the original has a shortcut to its new copy'
+Press $guide
+foreach ($step in 4,5) {
+    Press $ticks[$step-1]; Wait-For { $action.IsVisible } 5
+    Press $action
+    Assert-That (!$upload.IsEnabled -and $w.FindName('Title').Text -eq '1w3ts reload') "demo $step hides the shortcut"
+    if ($step -eq 5) { [IO.File]::AppendAllText((Join-Path $lib.ScenarioFolder "$savedName.sce"), 'changed') }
+    Press $ticks[5]
+    if ($step -eq 4) { Assert-That ($upload.IsEnabled -and $upload.ToolTip -ceq $savedName) 'leaving the demo restores Upload for the unchanged copy' }
+    else { Assert-That (!$upload.IsEnabled) 'the demo never restores Upload for a replaced copy' }
+}
 $w.Close()
 
 # No matching examples, and a file in place of the preferences directory.

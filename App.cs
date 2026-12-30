@@ -399,18 +399,64 @@ namespace ScenarioTweaker
                 button.Click += (s, e) => GoToStep(step);
                 Get<Panel>("GuideTicks").Children.Add(button);
             }
-            Window.PreviewKeyDown += (s, e) => {
-                if (guideStep == 0) return;
-                if (e.Key == Key.Escape) CloseGuide(true);
-                else if (e.OriginalSource is TextBox || Keyboard.FocusedElement is TextBox) return;
-                else if (e.Key == Key.Right) GoToStep(guideStep + 1);
-                else if (e.Key == Key.Left) GoToStep(guideStep - 1);
-                else return;
+            Window.PreviewGotKeyboardFocus += (s, e) => {
+                if (guideStep == 0 || GuideAllows(e.NewFocus as DependencyObject)) return;
                 e.Handled = true;
+                if (!GuideAllows(e.OldFocus as DependencyObject)) guideNext.Focus();
             };
+            Window.PreviewKeyDown += GuideKeyDown;
             Get<Border>("TargetsPanel").IsVisibleChanged += (s, e) => RefreshGuide();
             main.SizeChanged += (s, e) => PlaceGuide();
             Window.Closed += (s, e) => { guideSearch++; };
+        }
+
+        // Several spotlight frames are siblings of their controls. Use the same cutout as the scrim.
+        bool GuideAllows(DependencyObject element)
+        {
+            var control = element as UIElement;
+            if (control == null || !control.IsVisible) return false;
+            if (control == guideCard || guideCard.IsAncestorOf(control) ||
+                control == guideButton || guideButton.IsAncestorOf(control)) return true;
+            if (guideHole.Rect.IsEmpty || !main.IsAncestorOf(control)) return false;
+            var bounds = control.TransformToAncestor(main).TransformBounds(new Rect(control.RenderSize));
+            // The one-pixel outer frame also clips edge-to-edge controls like Search.
+            bounds.Intersect(GuideInterior());
+            return bounds.Width > 0 && bounds.Height > 0 && guideHole.Rect.Contains(bounds);
+        }
+
+        Rect GuideInterior()
+        {
+            return new Rect(1, 1, main.ActualWidth - 2, main.ActualHeight - 2);
+        }
+
+        void GuideKeyDown(object sender, KeyEventArgs e)
+        {
+            if (guideStep == 0) return;
+            var focus = Keyboard.FocusedElement as UIElement;
+            bool slider = sizeSlider.IsKeyboardFocusWithin || speedSlider.IsKeyboardFocusWithin;
+            if (e.Key == Key.Escape) CloseGuide(true);
+            else if (e.Key == Key.Enter || e.Key == Key.Space)
+            {
+                if (GuideAllows(focus) && GuideAllows(e.OriginalSource as DependencyObject)) return;
+                guideNext.Focus();
+            }
+            else if (e.Key == Key.Right || e.Key == Key.Left)
+            {
+                if (slider || focus is TextBox || e.OriginalSource is TextBox) return;
+                GoToStep(guideStep + (e.Key == Key.Right ? 1 : -1));
+            }
+            else if (!guideCard.IsKeyboardFocusWithin && (e.Key == Key.Tab || e.Key == Key.Up || e.Key == Key.Down))
+            {
+                // Keep native list selection, slider commands and multi-line caret movement.
+                if (e.Key != Key.Tab && (slider || list.IsKeyboardFocusWithin || focus == copyName)) return;
+                var direction = e.Key == Key.Up ? FocusNavigationDirection.Up :
+                    e.Key == Key.Down ? FocusNavigationDirection.Down :
+                    (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? FocusNavigationDirection.Previous : FocusNavigationDirection.Next;
+                if (!GuideAllows(focus) || !focus.MoveFocus(new TraversalRequest(direction)) || focus.IsKeyboardFocused)
+                    guideNext.Focus();
+            }
+            else return;
+            e.Handled = true;
         }
 
         void OpenGuide()
@@ -502,6 +548,7 @@ namespace ScenarioTweaker
             if (step > guidePages.Length) { CloseGuide(true); return; }
             EndDemo();
             guideStep = step;
+            guideHole.Rect = Rect.Empty;
             EnsureGuideEditor();
             Get<System.Windows.Documents.Run>("GuideNumber").Text = step.ToString("00");
             Get<TextBlock>("GuideTitle").Text = guidePages[step - 1].Title;
@@ -534,6 +581,8 @@ namespace ScenarioTweaker
             if (current == null || item == null || !guideAction.IsVisible) return;
             // Leave the library selection alone and restore the actual draft, not a fresh disk copy.
             var original = current;
+            var saved = lastCopy;
+            var message = status.Text;
             var path = (string)Window.Tag;
             var detail = Get<TextBlock>("Subtitle").Text;
             var edits = settings;
@@ -556,6 +605,18 @@ namespace ScenarioTweaker
                 copyName.Text = name;
                 busy = false;
                 Update();
+                if (saved != null)
+                {
+                    try
+                    {
+                        library.ReadUpload(saved);
+                        Say(message, true);
+                        lastCopy = saved;
+                    }
+                    catch (IOException) { }
+                    catch (InvalidDataException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
                 UpdateUpload();
             };
             foreach (var rule in rules) rule.IsChecked = false;
@@ -585,11 +646,12 @@ namespace ScenarioTweaker
             if ((guideStep == 1 || current != null) && zone.IsVisible && zone.IsArrangeValid)
             {
                 spot = zone.TransformToAncestor(main).TransformBounds(new Rect(zone.RenderSize));
-                spot.Intersect(new Rect(1, 1, w - 2, h - 2));
+                spot.Intersect(GuideInterior());
             }
             if (spot.Width <= 0 || spot.Height <= 0) spot = Rect.Empty;
             guideBounds.Rect = new Rect(0, 0, w, h);
             guideHole.Rect = spot;
+            if (main.IsKeyboardFocusWithin && !GuideAllows(Keyboard.FocusedElement as DependencyObject)) guideNext.Focus();
             guideSpot.Visibility = guideNotch.Visibility = spot.IsEmpty ? Visibility.Collapsed : Visibility.Visible;
             double x = (w - cw) / 2, y = (h - ch) / 2;
             if (!spot.IsEmpty)
@@ -993,7 +1055,7 @@ namespace ScenarioTweaker
         void Connect(Slider slider, TextBox box)
         {
             box.Text = "100";
-            slider.ValueChanged += (s, e) => { if (!busy) SetPercent(box, slider.IsKeyboardFocused ? Math.Round(slider.Value) : Math.Round(slider.Value / 5) * 5); };
+            slider.ValueChanged += (s, e) => { if (!busy) SetPercent(box, slider.IsKeyboardFocusWithin ? Math.Round(slider.Value) : Math.Round(slider.Value / 5) * 5); };
             box.TextChanged += (s, e) =>
             {
                 if (busy || current == null) return;
@@ -1201,6 +1263,8 @@ namespace ScenarioTweaker
 
         void Create()
         {
+            if (!create.IsEnabled || restoreDemo != null ||
+                (guideStep != 0 && (guideStep != guidePages.Length || !GuideAllows(create)))) return;
             List<Plan> todo = Fresh(plans);
             ScenarioInfo saved = null;
             int made = 0;

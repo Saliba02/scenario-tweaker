@@ -710,7 +710,7 @@
         <Border x:Name="GuideSpot" BorderBrush="#E4E4E7" BorderThickness="1" CornerRadius="2" IsHitTestVisible="False">
           <Border.Effect><DropShadowEffect Color="White" BlurRadius="16" ShadowDepth="0" Opacity="0.16"/></Border.Effect>
         </Border>
-        <Grid x:Name="GuideCard" Width="360" KeyboardNavigation.TabNavigation="Cycle">
+        <Grid x:Name="GuideCard" Width="360" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Cycle">
           <Grid RenderTransformOrigin="0.5,0.5">
             <Border CornerRadius="3" Background="{StaticResource Card}">
               <Border.Effect><DropShadowEffect Color="Black" BlurRadius="26" ShadowDepth="10" Direction="270" Opacity="0.6"/></Border.Effect>
