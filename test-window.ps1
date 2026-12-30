@@ -1051,11 +1051,11 @@ Assert-RulesReset
 In-Front $false
 $animations.SetValue($null, $windowsAnimations)
 $cover = Join-Path $tmp 'nevermiss.png'
-$drawCover = [Delegate]::CreateDelegate([Action[string,string]], $app.GetType('ScenarioTweaker.Look').GetMethod('SavePreview'))
-$drawCover.Invoke($cover, $copyTitle)
+$drawCover = [Delegate]::CreateDelegate([Action[string,string,string]], $app.GetType('ScenarioTweaker.Look').GetMethod('SavePreview', [type[]]@([string],[string],[string])))
+$drawCover.Invoke($cover, $copyTitle, $null)
 [IO.File]::Copy($cover, (Join-Path $Shots '33-nevermiss-cover.png'), $true)
 $modeCover = Join-Path $tmp 'modes.png'
-$drawCover.Invoke($modeCover, "$staticName 15% Smaller VBR Never Miss")
+$drawCover.Invoke($modeCover, "$staticName 15% Smaller VBR Never Miss", $null)
 [IO.File]::Copy($modeCover, (Join-Path $Shots '37-static-modes-cover.png'), $true)
 
 # Use installed map bytes in the temporary library when available. All saves stay in that library.
@@ -1108,8 +1108,6 @@ Assert-That ($speedBox.Text -eq '120' -and $items.Items[1].Badge -ceq '+20% spd'
     $name.Text.Contains($items.Items[1].Name)) 'second bot alone moves faster and both names appear'
 Assert-BotLayout 1120 820 4
 Save-Shot '38-vgs-bots'
-$drawCover.Invoke((Join-Path $tmp 'vgs.png'), $name.Text)
-[IO.File]::Copy((Join-Path $tmp 'vgs.png'), (Join-Path $Shots '41-vgs-cover.png'), $true)
 Press $scope; Wait-Ui 350
 Assert-That ($scope.IsChecked -and !$resetBot.IsVisible -and $sizeBox.Tag -eq 'Mixed' -and !$sizeBox.Text -and
     $speedBox.Tag -eq 'Mixed' -and !$speedBox.Text -and $create.IsEnabled -and $w.FindName('AfterLabel').Text -eq 'Your copy') 'Mixed size and speed are valid in All bots'
@@ -1122,6 +1120,8 @@ $sizeBox.Text = '150'; Press $scope
 $path = Join-Path $lib.ScenarioFolder ($name.Text + '.sce')
 Press $create
 $both = [ScenarioTweaker.Scenario]::Load($path)
+$drawCover.Invoke((Join-Path $tmp 'vgs.png'), $both.Name, $both.Description)
+[IO.File]::Copy((Join-Path $tmp 'vgs.png'), (Join-Path $Shots '41-vgs-cover.png'), $true)
 foreach ($i in 0..3) {
     $factor = if ($i -eq 0) { 1.5 } else { 1 }
     $rate = if ($i -eq 1) { 1.2 } else { 1 }

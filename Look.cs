@@ -59,27 +59,44 @@ namespace ScenarioTweaker
 
         public static BitmapSource RelicDagger() { return daggerImage.Value; }
 
+        const string StatSuffix = @" +([0-9]+(?:\.[0-9]+)?)% (Bigger|Smaller|Faster|Slower|HP|Regen)$";
+
         // Read only the suffix produced by Scenario.SuggestName. Leave custom titles intact.
         internal static string CoverTitle(string name, out string changes)
         {
-            // A per-bot suffix belongs together. Its last percentage isn't a global multiplier.
-            int split = name.LastIndexOf(" - ", StringComparison.Ordinal);
-            if (split > 0 && Regex.IsMatch(name.Substring(split), @"\d% (Bigger|Smaller|Faster|Slower|HP|Regen)\b"))
+            return CoverTitle(name, null, out changes);
+        }
+
+        internal static string CoverTitle(string name, string description, out string changes)
+        {
+            string summary;
+            string original = Scenario.CopySource(description, out summary);
+            // Both names can contain " - ". Only split at the end of the credited title.
+            if (original.Length > 0 && name.StartsWith(original + " - ", StringComparison.OrdinalIgnoreCase))
             {
-                changes = name.Substring(split + 3);
-                return name.Substring(0, split);
+                string suffix = name.Substring(original.Length + 3);
+                // Older copies lack the marker. Only accept those when the saved edits match the name.
+                bool bots = summary.StartsWith(Scenario.BotSummaryStart, StringComparison.Ordinal) ||
+                    (Regex.IsMatch(summary, StatSuffix) &&
+                     (suffix + " ").StartsWith(Scenario.Clean(summary) + " ", StringComparison.OrdinalIgnoreCase));
+                if (bots && !string.IsNullOrWhiteSpace(suffix))
+                {
+                    changes = suffix;
+                    return name.Substring(0, original.Length);
+                }
             }
             var labels = new List<string>();
-            while (true)
+            while (!name.Equals(original, StringComparison.OrdinalIgnoreCase))
             {
-                Match mode = Regex.Match(name, @" +(VBR|Pressure|Adaptive|Shrink|Pokeball|Bardpill|Never Miss)$");
+                Match mode = Regex.Match(name, @" +(VBR|Pressure|Adaptive|Shrink|Pokeball|Bardpill|Never Miss|Custom \(\d+ bots?\))$");
                 if (mode.Index > 0)
                 {
                     labels.Insert(0, mode.Groups[1].Value.ToUpperInvariant());
                     name = name.Substring(0, mode.Index);
+                    if (mode.Groups[1].Value.StartsWith("Custom ", StringComparison.Ordinal)) break;
                     continue;
                 }
-                Match token = Regex.Match(name, @" +([0-9]+(?:\.[0-9]+)?)% (Bigger|Smaller|Faster|Slower|HP|Regen)$");
+                Match token = Regex.Match(name, StatSuffix);
                 double n;
                 if (!token.Success || token.Index == 0 ||
                     !double.TryParse(token.Groups[1].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out n)) break;
@@ -94,6 +111,8 @@ namespace ScenarioTweaker
                 }
                 labels.Insert(0, Math.Max(0, n).ToString("0.#", CultureInfo.InvariantCulture) + "% " + unit);
                 name = name.Substring(0, token.Index);
+                // Size always comes first, even when the original title ends in a mode or percentage.
+                if (unit == "SIZE") break;
             }
             changes = string.Join("  ·  ", labels);
             return name;
@@ -101,6 +120,11 @@ namespace ScenarioTweaker
 
         // GDI+ needs neither a WPF window nor an STA thread. Grayscale antialiasing keeps the PNG neutral.
         public static void SavePreview(string path, string name)
+        {
+            SavePreview(path, name, null);
+        }
+
+        public static void SavePreview(string path, string name, string description)
         {
             using (var image = new Drawing.Bitmap(512, 512))
             using (var g = Drawing.Graphics.FromImage(image))
@@ -117,18 +141,21 @@ namespace ScenarioTweaker
                 g.DrawImage(dagger, 82, 24, 348, 348);
 
                 string changes;
-                string title = CoverTitle(name, out changes);
+                string title = CoverTitle(name, description, out changes);
                 g.TextRenderingHint = Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                 DrawTitle(g, title);
                 if (changes.Length > 0)
                     using (var mono = new Drawing.FontFamily("Consolas"))
                     {
-                        int comma = changes.IndexOf(", ", StringComparison.Ordinal);
-                        if (comma < 0) DrawLine(g, changes, mono, 27, 20, 471, muted);
+                        // Balance two lines at a bot boundary, or a space in a long single label.
+                        string separator = changes.Contains(", ") ? ", " : changes.Contains("  ·  ") ? "  ·  " : " ";
+                        Match split = changes.Length <= 40 && separator != ", " ? null :
+                            Regex.Matches(changes, separator).Cast<Match>().OrderBy(m => Math.Abs(2 * m.Index - changes.Length)).FirstOrDefault();
+                        if (split == null) DrawLine(g, changes, mono, 27, 20, 471, muted);
                         else
                         {
-                            DrawLine(g, changes.Substring(0, comma), mono, 19, 16, 455, muted);
-                            DrawLine(g, changes.Substring(comma + 2), mono, 19, 16, 479, muted);
+                            DrawLine(g, changes.Substring(0, split.Index), mono, 19, 16, 455, muted);
+                            DrawLine(g, changes.Substring(split.Index + split.Length), mono, 19, 16, 479, muted);
                         }
                     }
                 using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write))

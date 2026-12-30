@@ -144,7 +144,7 @@ public class TestWorkshop : IWorkshop
         return Mode != "preview";
     }
 
-    static bool ValidCover(string path, bool? hasChanges)
+    static bool ValidCover(string path, bool? hasChanges, bool twoLines = false)
     {
         using (var stream = File.OpenRead(path))
         {
@@ -152,7 +152,7 @@ public class TestWorkshop : IWorkshop
             if (image.PixelWidth != 512 || image.PixelHeight != 512) return false;
             var pixels = new byte[512 * 512 * 4];
             new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0).CopyPixels(pixels, 512 * 4, 0);
-            int art = 0, title = 0, changes = 0;
+            int art = 0, title = 0, changes = 0, upper = 0, lower = 0;
             for (int i = 0; i < pixels.Length; i += 4)
             {
                 int x = (i / 4) % 512, y = i / (512 * 4);
@@ -162,11 +162,15 @@ public class TestWorkshop : IWorkshop
                 if ((x >= 16 && x < 496 && (y == 16 || y == 380 || y == 496)) ||
                     (y >= 16 && y < 496 && (x == 16 || x == 496)))
                     if (red != 52 || blue != 58) return false;
+                if (red > 80 && y >= 380 && (x < 24 || x >= 488 || y < 386 || y >= 490)) return false;
                 if (red <= 80 || x < 24 || x >= 488) continue;
                 if (y >= 24 && y < 372) art++;
                 if (y >= 386 && y < 441) title++;
                 if (y >= 441 && y < 490) changes++;
+                if (y >= 441 && y < 455) upper++;
+                if (y >= 475 && y < 490) lower++;
             }
+            if (twoLines && (upper < 20 || lower < 20)) return false;
             return art > 1000 && title > 30 && (!hasChanges.HasValue || (hasChanges.Value ? changes > 50 : changes == 0));
         }
     }
@@ -204,13 +208,105 @@ public class TestWorkshop : IWorkshop
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern int GetGuiResources(IntPtr process, int flags);
 
+    static readonly Type look = typeof(Library).Assembly.GetType("ScenarioTweaker.Look");
+    static readonly Action<string, string, string> saveCopyCover = (Action<string, string, string>)Delegate.CreateDelegate(
+        typeof(Action<string, string, string>), look.GetMethod("SavePreview", new[] { typeof(string), typeof(string), typeof(string) }));
+
+    static void CheckTitle(string name, string title, string changes, string description = null)
+    {
+        var args = description == null ? new object[] { name, null } : new object[] { name, description, null };
+        var split = look.GetMethods(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            .Single(m => m.Name == "CoverTitle" && m.GetParameters().Length == args.Length);
+        string actual = (string)split.Invoke(null, args);
+        Check(actual == title && (string)args.Last() == changes, "cover text " + name + " -> " + actual + " / " + args.Last());
+    }
+
+    static Scenario CheckSavedCover(Library lib, ScenarioInfo copy, string title, string changes, string shot = null)
+    {
+        var saved = Scenario.Load(copy.Path);
+        CheckTitle(saved.Name, title, changes, saved.Description);
+        var steam = new TestWorkshop { ExpectChanges = changes.Length > 0 };
+        var result = Task.Run(() => steam.Run(lib, copy)).GetAwaiter().GetResult();
+        Check(result.Problem == null && steam.ValidPackage, "saved cover " + saved.Name + " " + result.Problem);
+        string path = copy.Path + ".png";
+        saveCopyCover(path, saved.Name, saved.Description);
+        Check(File.ReadAllBytes(path).SequenceEqual(steam.Cover), "staged PNG uses saved description " + saved.Name);
+        if (shot != null) File.WriteAllBytes(Path.Combine(Path.GetTempPath(), shot), steam.Cover);
+        return saved;
+    }
+
+    // Load real maps when installed. Keep the saved-copy tests runnable with an empty library too.
+    static Scenario CoverSource(List<ScenarioInfo> maps, string title, params string[] bots)
+    {
+        var map = maps.FirstOrDefault(m => m.Name == title);
+        if (map != null) return Scenario.Load(map.Path);
+        string text = "Name=" + title + "\nAuthorsTag=Player\n" + string.Concat(bots.Select(b =>
+            "[Bot Profile]\nName=" + b + "\nCharacterProfile=" + b + "\n[Character Profile]\nName=" + b +
+            "\nMainBBRadius=20\nMaxSpeed=100\nMaxHealth=50\n"));
+        return new Scenario(Encoding.UTF8.GetBytes(text));
+    }
+
+    static Scenario CheckCopyTitles(Library lib)
+    {
+        var installed = Library.Find();
+        var maps = installed == null ? new List<ScenarioInfo>() : installed.List();
+        var none = new Change();
+        var size = new Change { Size = 1.15 };
+        foreach (var map in maps)
+        {
+            var source = Scenario.Load(map.Path);
+            string title = source.SuggestName(none); // Clean the original without adding a suffix.
+            string name = source.SuggestName(size);
+            CheckTitle(name, title, "115% SIZE");
+            var saved = new Scenario(source.Build(name, size, source.Targets.Where(t => t.Selected)));
+            CheckTitle(saved.Name, title, "115% SIZE", saved.Description);
+        }
+        Console.WriteLine("ok: {0}/{0} installed titles preserved with 115% SIZE, with and without saved descriptions", maps.Count);
+
+        var reflex = CoverSource(maps, "Reflex Flick - Hard", "Target");
+        var hp = new Change { Health = 1.3 };
+        CheckSavedCover(lib, lib.SaveCopy(reflex, reflex.SuggestName(hp), hp, reflex.Targets), reflex.Name, "130% HP", "42-reflex-cover.png");
+
+        var hyper = CoverSource(maps, "HyperX Minicomp - Track N Switch", "HyperX - Centering", "HyperX - ControlishSphere");
+        var grow = new Change { Size = 1.5 };
+        var faster = new Change { Speed = 1.2 };
+        var single = new[] { new TargetEdit { Target = hyper.Targets.Single(t => t.BotName == "HyperX - ControlishSphere"), Change = grow } };
+        var dashed = CheckSavedCover(lib, lib.SaveCopy(hyper, hyper.SuggestName(none, single), none, single),
+            hyper.Name, "HyperX - ControlishSphere 50% Bigger", "43-hyperx-cover.png");
+        CheckTitle(dashed.Name, hyper.Name, "HyperX - ControlishSphere 50% Bigger", dashed.Description.Replace("Bots: ", ""));
+        var manual = CheckSavedCover(lib, lib.SaveCopy(hyper, "My Aim Drill", none, single), "My Aim Drill", "");
+        var next = new[] { new TargetEdit { Target = manual.Targets[0], Change = faster } };
+        CheckSavedCover(lib, lib.SaveCopy(manual, manual.SuggestName(none, next), none, next), manual.Name,
+            "HyperX - Centering 20% Faster");
+        CheckSavedCover(lib, lib.SaveCopy(dashed, dashed.SuggestName(hp), hp, dashed.Targets), dashed.Name, "130% HP");
+
+        var vgs = CoverSource(maps, "Aimerz+ VGS Easy S1", "VGS Close Long", "VGS Far Fast");
+        var pair = new[] { new TargetEdit { Target = vgs.Targets[0], Change = grow }, new TargetEdit { Target = vgs.Targets[1], Change = faster } };
+        CheckSavedCover(lib, lib.SaveCopy(vgs, vgs.SuggestName(none, pair), none, pair), vgs.Name,
+            "VGS Close Long 50% Bigger, VGS Far Fast 20% Faster", "44-aimerz-cover.png");
+        // A batch puts HP once in the title but repeats it for every bot in the saved description.
+        string batchName = vgs.SuggestName(none, pair.Take(1)) + " 150% HP";
+        var batch = vgs.Targets.Select((t, i) => new TargetEdit { Target = t,
+            Change = new Change { Health = 1.5, Size = i == 0 ? 1.5 : 1 } }).ToArray();
+        CheckSavedCover(lib, lib.SaveCopy(vgs, batchName, none, batch), vgs.Name, "VGS Close Long 50% Bigger 150% HP");
+        var plaza = CoverSource(maps, "Ground Plaza Sparky v3 Easy", "First", "Second", "Third", "Fourth", "Fifth", "Sixth");
+        var six = plaza.Targets.Select((t, i) => new TargetEdit { Target = t, Change = i == 0 ? grow : faster }).ToArray();
+        CheckSavedCover(lib, lib.SaveCopy(plaza, plaza.SuggestName(none, six), none, six), plaza.Name, "CUSTOM (6 BOTS)");
+        Console.WriteLine("ok: saved Reflex, HyperX, manual title, chained bot and uniform edits, Aimerz, HP batch and six-bot Plaza match staged 512x512 PNGs");
+        return dashed;
+    }
+
     static void CheckCovers(Library lib)
     {
         var cases = new[] {
             new[] { "PRVL Boingsphere Hard 15% Bigger", "PRVL Boingsphere Hard", "115% SIZE" },
             new[] { "Smoothsphere 10% Slower 200% HP", "Smoothsphere", "90% SPEED  \u00b7  200% HP" },
             new[] { "Custom warmup", "Custom warmup", "" },
-            new[] { "VGS - Close Long 50% Bigger, Far Fast 20% Faster", "VGS", "Close Long 50% Bigger, Far Fast 20% Faster" },
+            new[] { "Reflex Flick - Hard 130% HP", "Reflex Flick - Hard", "130% HP" },
+            new[] { "WALLHACK - MonarchTS 20% Faster", "WALLHACK - MonarchTS", "120% SPEED" },
+            new[] { "PGTI Voltaic Slower - 80% 10% Bigger", "PGTI Voltaic Slower - 80%", "110% SIZE" },
+            new[] { "Ground Plaza Sparky v3 Easy Custom (6 bots)", "Ground Plaza Sparky v3 Easy", "CUSTOM (6 BOTS)" },
+            new[] { "Grid Custom (1 bot) VBR Never Miss", "Grid", "CUSTOM (1 BOT)  \u00b7  VBR  \u00b7  NEVER MISS" },
             new[] { "Mix 15% Smaller 7.5% Faster 50% Regen", "Mix", "85% SIZE  \u00b7  107.5% SPEED  \u00b7  50% REGEN" },
             new[] { "VT 1w3ts Intermediate S5 Never Miss", "VT 1w3ts Intermediate S5", "NEVER MISS" },
             new[] { "Mix 15% Smaller Never Miss 150% HP 10% Regen", "Mix", "85% SIZE  \u00b7  NEVER MISS  \u00b7  150% HP  \u00b7  10% REGEN" },
@@ -222,12 +318,20 @@ public class TestWorkshop : IWorkshop
                 "120% SPEED  \u00b7  VBR  \u00b7  PRESSURE  \u00b7  SHRINK  \u00b7  NEVER MISS  \u00b7  200% HP" },
             new[] { "10% Faster warmup", "10% Faster warmup", "" }
         };
-        var look = typeof(Library).Assembly.GetType("ScenarioTweaker.Look");
-        var split = look.GetMethod("CoverTitle", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var dashed = CheckCopyTitles(new Library(Path.Combine(lib.GameFolder, "covers")));
+        const string bots = "Close Long 50% Bigger, Far Fast 20% Faster";
+        CheckTitle("VGS - " + bots, "VGS", bots, "Practice | Bots: " + bots + " (Edited copy of \"VGS\" by Player, made with Scenario Tweaker)");
+        CheckTitle("A - B - C 50% Bigger", "A - B", "C 50% Bigger",
+            "Bots: Old 20% Faster (Edited copy of \"A\", made with Scenario Tweaker) | Bots: C 50% Bigger (Edited copy of \"a: - B\", made with Scenario Tweaker)");
+        CheckTitle("Reflex Flick - Hard 130% HP", "Reflex Flick - Hard", "130% HP",
+            "Bots: Fast 50% Bigger (Edited copy of \"Old\", made with Scenario Tweaker) (Edited copy of \"Reflex Flick\", made with Scenario Tweaker)");
+        CheckTitle("Reflex Flick - Hard 130% HP", "Reflex Flick - Hard", "130% HP",
+            "Hard (Edited copy of \"Reflex Flick\", made with Scenario Tweaker)");
+        CheckTitle("Drill - First 50% Bigger", "Drill - First", "150% SIZE", "Bots: First 50% Bigger");
         foreach (var sample in cases)
         {
-            object[] args = { sample[0], null };
-            Check((string)split.Invoke(null, args) == sample[1] && (string)args[1] == sample[2], "cover text " + sample[0]);
+            CheckTitle(sample[0], sample[1], sample[2]);
+            CheckTitle(sample[0], sample[1], sample[2], "(Edited copy of \"" + sample[1] + "\", made with Scenario Tweaker)");
             var copy = Fixture(lib, sample[0], "AuthorsTag=Player");
             var steam = new TestWorkshop { ExpectChanges = sample[2].Length > 0 };
             var result = Task.Run(() => {
@@ -246,7 +350,8 @@ public class TestWorkshop : IWorkshop
         Console.WriteLine("ok: {0} MTA covers with exact titles, change labels including NEVER MISS, opaque 512x512 zinc pixels, frame, divider, dagger and text", cases.Length);
 
         // Local filenames are ASCII only. Exercise Unicode and punctuation directly at the cover boundary.
-        var save = (Action<string, string>)Delegate.CreateDelegate(typeof(Action<string, string>), look.GetMethod("SavePreview"));
+        var save = (Action<string, string>)Delegate.CreateDelegate(typeof(Action<string, string>),
+            look.GetMethod("SavePreview", new[] { typeof(string), typeof(string) }));
         var names = new[] { "Track \u4e16\u754c", "Aim \U0001f3af", new string('W', 100), "A/B: ?! <test>", "T\u00e9st \u2014 10% Faster",
             "Static Never Miss", "Grid VBR Pressure Shrink Pokeball Never Miss", "Aim Adaptive Never Miss", "Dots Bardpill", "\U0001f3af" };
         Action<int> draw = i => {
@@ -263,11 +368,22 @@ public class TestWorkshop : IWorkshop
             {
                 int before = GetGuiResources(process.Handle, 0);
                 Parallel.For(names.Length, names.Length + 30, draw);
+                var labels = new[] { "A 50% Bigger, B 20% Faster, C 200% HP, D 30% Regen", "Long - " + new string('W', 72) + " 50% Bigger" };
+                Parallel.For(0, 9, i => {
+                    string path = Path.Combine(lib.ScenarioFolder, "bots-" + i + ".png");
+                    if (i % 3 == 0) saveCopyCover(path, dashed.Name, dashed.Description);
+                    else
+                    {
+                        string label = labels[i % 3 - 1];
+                        saveCopyCover(path, "Drill - " + label, "Bots: " + label + " (Edited copy of \"Drill\", made with Scenario Tweaker)");
+                    }
+                    Check(ValidCover(path, true, i % 3 != 0), "per-bot text inside frame " + i);
+                });
                 int after = GetGuiResources(process.Handle, 0);
                 Check(after == before, "GDI handles " + before + " -> " + after);
                 Check((Drawing.StringFormat.GenericTypographic.FormatFlags & (Drawing.StringFormatFlags.NoWrap | Drawing.StringFormatFlags.MeasureTrailingSpaces)) == 0,
                     "covers leave the shared text format alone");
-                Console.WriteLine("ok: Grenze Gotisch SemiBold matches the TTF, Unicode and long names, 30 concurrent MTA renders, GDI handles {0} -> {1}", before, after);
+                Console.WriteLine("ok: Grenze Gotisch SemiBold matches the TTF, Unicode and long names, 30 direct + 9 per-bot concurrent renders, GDI handles {0} -> {1}", before, after);
             }
         }).GetAwaiter().GetResult();
     }
@@ -1667,7 +1783,7 @@ function Assert-Vgs($s, $original) {
     $again = [ScenarioTweaker.Scenario]::new($bytes)
     $copy = $latin.GetString($bytes)
     $summary = 'VGS Close Long 50% Bigger, VGS Far Fast 20% Faster'
-    Assert-That ($name -ceq "$($s.Name) - $summary" -and $again.Description.Contains("$summary (Edited copy of ") -and
+    Assert-That ($name -ceq "$($s.Name) - $summary" -and $again.Description.Contains("Bots: $summary (Edited copy of ") -and
         $again.MadeByTweaker -and $again.Name -ceq $name) 'VGS name, both edits and final credit'
     Assert-MapData $original $copy $identity $s.Name
     $first = $again.Targets[0]; $second = $again.Targets[1]

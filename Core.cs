@@ -177,6 +177,8 @@ namespace ScenarioTweaker
         public double ShotGap { get; private set; }     // seconds between shots
         public bool HoldToFire { get; private set; }
         public bool WasWrapped { get; private set; }
+        internal const string BotSummaryStart = "Bots: ";
+        const string CreditStart = "(Edited copy of \"";
         const string CreditEnding = ", made with Scenario Tweaker)";
         public bool MadeByTweaker { get; private set; }
 
@@ -1006,11 +1008,11 @@ namespace ScenarioTweaker
                 head = SetFields(head, new Dictionary<string, string> {
                     { "PlayerMaxLives", "1" }, { "InvinciblePlayer", "false" }
                 });
-            string credit = " (Edited copy of \"" + Value(head, "Name") + "\"" +
+            string credit = " " + CreditStart + Value(head, "Name") + "\"" +
                 (Value(head, "AuthorsTag").Length > 0 ? " by " + Value(head, "AuthorsTag") : "") + CreditEnding;
             string summary = CustomSummary(effective);
             if (summary.Length > 0)
-                credit = (Value(head, "Description").Length > 0 ? " | " : "") + summary + credit;
+                credit = (Value(head, "Description").Length > 0 ? " | " : "") + BotSummaryStart + summary + credit;
             head = new Regex(@"(?m)^(" + Bom + @")?Name=[^\r\n]*").Replace(head, m => m.Groups[1].Value + "Name=" + newName, 1);
             var description = new Regex(@"(?m)^(?:" + Bom + @")?Description=[^\r\n]*");
             if (description.IsMatch(head)) head = description.Replace(head, m => m.Value + credit, 1);
@@ -1023,7 +1025,28 @@ namespace ScenarioTweaker
             return Bytes.GetBytes(head + body);
         }
 
-        static string Clean(string name)
+        // A copy can itself be edited. Only the last credit and its own summary describe this edit.
+        internal static string CopySource(string description, out string summary)
+        {
+            summary = "";
+            if (string.IsNullOrEmpty(description) || !description.EndsWith(CreditEnding, StringComparison.Ordinal)) return "";
+            int credit = description.LastIndexOf(CreditStart, StringComparison.Ordinal);
+            if (credit < 0) return "";
+            int start = credit + CreditStart.Length;
+            string fields = description.Substring(start, description.Length - CreditEnding.Length - start);
+            Match source = Regex.Match(fields, @"^(.+)""(?: by .+)?\z");
+            if (!source.Success) return "";
+
+            string before = description.Substring(0, credit).TrimEnd();
+            int previous = before.LastIndexOf(CreditEnding, StringComparison.Ordinal);
+            if (previous >= 0) before = before.Substring(previous + CreditEnding.Length);
+            int marker = before.LastIndexOf(BotSummaryStart, StringComparison.Ordinal);
+            int separator = before.LastIndexOf(" | ", StringComparison.Ordinal);
+            summary = marker >= 0 ? before.Substring(marker) : separator >= 0 ? before.Substring(separator + 3) : before;
+            return Clean(source.Groups[1].Value);
+        }
+
+        internal static string Clean(string name)
         {
             return Regex.Replace(Regex.Replace(name, @"[^\x20-\x7E]|[<>:""/\\|?*]", ""), " {2,}", " ").Trim();
         }
@@ -1305,7 +1328,7 @@ namespace ScenarioTweaker
             return scenario;
         }
 
-        internal void WithUpload(ScenarioInfo item, Action<string, string> draw, Action<Scenario, string, string, string> send)
+        internal void WithUpload(ScenarioInfo item, Action<string, string, string> draw, Action<Scenario, string, string, string> send)
         {
             byte[] bytes;
             Scenario saved = ReadUpload(item, out bytes);
@@ -1317,7 +1340,7 @@ namespace ScenarioTweaker
             {
                 Directory.CreateDirectory(content);
                 File.WriteAllBytes(file, bytes);
-                draw(preview, saved.Name);
+                draw(preview, saved.Name, saved.Description);
                 using (File.OpenRead(file))
                 using (var png = File.OpenRead(preview))
                 {
