@@ -62,6 +62,13 @@ namespace ScenarioTweaker
         // Read only the suffix produced by Scenario.SuggestName. Leave custom titles intact.
         internal static string CoverTitle(string name, out string changes)
         {
+            // A per-bot suffix belongs together. Its last percentage isn't a global multiplier.
+            int split = name.LastIndexOf(" - ", StringComparison.Ordinal);
+            if (split > 0 && Regex.IsMatch(name.Substring(split), @"\d% (Bigger|Smaller|Faster|Slower|HP|Regen)\b"))
+            {
+                changes = name.Substring(split + 3);
+                return name.Substring(0, split);
+            }
             var labels = new List<string>();
             while (true)
             {
@@ -115,7 +122,15 @@ namespace ScenarioTweaker
                 DrawTitle(g, title);
                 if (changes.Length > 0)
                     using (var mono = new Drawing.FontFamily("Consolas"))
-                        DrawLine(g, changes, mono, 27, 20, 471, muted);
+                    {
+                        int comma = changes.IndexOf(", ", StringComparison.Ordinal);
+                        if (comma < 0) DrawLine(g, changes, mono, 27, 20, 471, muted);
+                        else
+                        {
+                            DrawLine(g, changes.Substring(0, comma), mono, 19, 16, 455, muted);
+                            DrawLine(g, changes.Substring(comma + 2), mono, 19, 16, 479, muted);
+                        }
+                    }
                 using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
                     image.Save(file, Drawing.Imaging.ImageFormat.Png);
             }

@@ -41,6 +41,9 @@ namespace ScenarioTweaker
     {
         public int Start, Length;
         public string Name { get; set; }
+        public string BotName { get; internal set; }
+        public string CharacterName { get; internal set; }
+        internal string DisplayBot { get { return BotName == null ? Name : Scenario.Readable(BotName); } }
         public string Shape { get; set; }
         public double Height { get; set; }
         public double Radius { get; set; }
@@ -49,7 +52,17 @@ namespace ScenarioTweaker
         public double Regen { get; set; }       // health per second; below zero means it drains by itself
         // True when the player uses this same character too.
         public bool SharedWithPlayer;
-        internal bool IsBot;
+        internal bool IsBot, IsActive, SharedCharacter, DisableScoring;
+
+        internal Target ForBot(string botName)
+        {
+            var target = (Target)MemberwiseClone();
+            target.BotName = botName;
+            target.Name = Scenario.Readable(SharedCharacter ? botName : CharacterName);
+            target.Selected = IsBot && Radius > 1;
+            return target;
+        }
+
         public bool Selected { get; set; }
         public string Detail
         {
@@ -61,13 +74,20 @@ namespace ScenarioTweaker
         }
     }
 
+    public class TargetEdit
+    {
+        public Target Target;
+        public Change Change;
+    }
+
     public class Change
     {
         public double Size = 1, Speed = 1, Health = 1;
         public double Regen = -1;   // share of full health healed each second; below zero leaves it alone
         public bool NeverMiss, Vbr, Pressure, Adaptive, Shrink, Pokeball, Bardpill;
         public bool HasStaticMode { get { return NeverMiss || Vbr || Pressure || Adaptive || Shrink || Pokeball || Bardpill; } }
-        public bool IsNothing { get { return Size == 1 && Speed == 1 && Health == 1 && Regen < 0 && !HasStaticMode; } }
+        internal bool HasStats { get { return Size != 1 || Speed != 1 || Health != 1 || Regen >= 0; } }
+        public bool IsNothing { get { return !HasStats && !HasStaticMode; } }
 
         internal Change WithHealth(double health, double regen)
         {
@@ -75,6 +95,19 @@ namespace ScenarioTweaker
             copy.Health = health;
             copy.Regen = regen;
             return copy;
+        }
+
+        internal Change WithStats(Change stats)
+        {
+            var copy = WithHealth(stats.Health, stats.Regen);
+            copy.Size = stats.Size;
+            copy.Speed = stats.Speed;
+            return copy;
+        }
+
+        internal Tuple<double, double, double, double> Stats
+        {
+            get { return Tuple.Create(Size, Speed, Health, Regen); }
         }
 
         internal IEnumerable<string> Modes()
@@ -201,7 +234,7 @@ namespace ScenarioTweaker
             return double.TryParse(s, NumberStyles.Float, Inv, out d) ? d : fallback;
         }
 
-        static string Readable(string s)
+        internal static string Readable(string s)
         {
             byte[] b = Bytes.GetBytes(s);
             try { return new UTF8Encoding(false, true).GetString(b); }
@@ -287,34 +320,36 @@ namespace ScenarioTweaker
             return new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         }
 
-        // Spawn slots can point to bots or rotations. The editor still lists every character,
-        // including unspawned templates and helpers, independently of this classification.
-        void ReadStaticModes(string head, string weapon)
+        bool hasRotation;
+
+        // A bot can appear in more than one slot. Its first spawn determines its row.
+        List<string> SpawnOrder(string head)
         {
-            var slots = Entries(Value(head, "AddedBots")).ToList();
-            var active = Names(new string[0]);
-            bool rotation = false;
-            foreach (string entry in slots.Distinct(StringComparer.OrdinalIgnoreCase))
+            var active = new List<string>();
+            foreach (string entry in Entries(Value(head, "AddedBots")).Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 if (!entry.EndsWith(".rot", StringComparison.OrdinalIgnoreCase)) active.Add(BotName(entry));
                 else
                 {
                     var rot = Profile(text, "Bot Rotation Profile", entry.Substring(0, entry.Length - 4));
                     if (!rot.Success) continue;
-                    rotation = true;
-                    active.UnionWith(Entries(Value(rot.Value, "ProfileNames")).Select(BotName));
+                    hasRotation = true;
+                    active.AddRange(Entries(Value(rot.Value, "ProfileNames")).Select(BotName));
                 }
             }
+            return active.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        void ReadStaticModes(string head, string weapon)
+        {
+            var slots = Entries(Value(head, "AddedBots")).ToList();
             var real = Targets.Where(t => t.IsBot && t.Radius > 1).ToList();
             if (real.Count == 0) return;
-            Func<Target, string> character = t => Value(text.Substring(t.Start, t.Length), "Name");
-            var realNames = Names(real.Select(character));
-            var bots = Blocks(text, "Bot").Where(b => (slots.Count == 0 || active.Contains(Value(b, "Name"))) &&
-                !Same(Value(b, "DisableScoring"), "true") && realNames.Contains(Value(b, "CharacterProfile"))).ToList();
-            scoredBots = Names(bots.Select(b => Value(b, "Name")));
+            scoredBots = Names(real.Where(t => t.IsActive && !t.DisableScoring).Select(t => t.BotName));
+            var bots = Blocks(text, "Bot").Where(b => scoredBots.Contains(Value(b, "Name"))).ToList();
             scoredCharacters = Names(bots.Select(b => Value(b, "CharacterProfile")));
-            if (scoredCharacters.Count == 0) scoredCharacters = realNames;
-            var targets = real.Where(t => scoredCharacters.Contains(character(t))).ToList();
+            if (scoredCharacters.Count == 0) scoredCharacters = Names(real.Select(t => t.CharacterName));
+            var targets = real.Where(t => scoredCharacters.Contains(t.CharacterName)).GroupBy(t => t.Start).Select(g => g.First()).ToList();
             var movement = Blocks(text, "Movement Ability").ToList();
             bool vbr = false, pressure = false;
             foreach (Target t in targets)
@@ -330,7 +365,7 @@ namespace ScenarioTweaker
                 }
                 else if (t.Speed != 0)
                 {
-                    string name = character(t);
+                    string name = t.CharacterName;
                     if (!IsVbrTarget(t.Speed, bots.Where(b => Same(Value(b, "CharacterProfile"), name)))) return;
                     vbr = true;
                 }
@@ -340,7 +375,7 @@ namespace ScenarioTweaker
             AlreadyPressure = pressure || AbilityWeapons(text, scoredCharacters).Any(w =>
                 Same(Value(w, "Explosive"), "true") && Number(Value(w, "SelfDamageMultiplier"), 0) > 0);
             AlreadyAdaptive = Same(Value(head, "IsTargetSizeActive"), "true");
-            AlreadyShrink = rotation;
+            AlreadyShrink = hasRotation;
             double magazine = Number(Value(weapon, "MagazineMax"), 0);
             AlreadyBardpill = magazine > 0 && magazine <= 4 && Number(Value(weapon, "ReloadTimeFromEmpty"), 0) >= 3 &&
                 Number(Value(weapon, "AmmoReloadedOnKill"), 0) > 0;
@@ -417,28 +452,34 @@ namespace ScenarioTweaker
         {
             var player = new HashSet<string>(Value(head, "PlayerCharacters").Split(';').Select(s => s.Trim()), StringComparer.OrdinalIgnoreCase);
             player.Add(playerName);
-            var bots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (Match m in Sections("Bot Profile", text)) bots.Add(Value(m.Value, "CharacterProfile"));
-
+            var bots = Blocks(text, "Bot").ToLookup(b => Value(b, "CharacterProfile"), StringComparer.OrdinalIgnoreCase);
+            var order = SpawnOrder(head);
+            bool all = !Entries(Value(head, "AddedBots")).Any();
             var found = new List<Target>();
             foreach (Match m in Sections("Character Profile", text))
             {
                 string raw = Value(m.Value, "Name");
-                bool isPlayer = player.Contains(raw), isBot = bots.Contains(raw);
-                if (isPlayer && !isBot) continue;
-                var t = new Target {
-                    Start = m.Index, Length = m.Length, Name = Readable(raw), SharedWithPlayer = isPlayer, IsBot = isBot,
+                var users = bots[raw].ToList();
+                if (player.Contains(raw) && users.Count == 0) continue;
+                var character = new Target {
+                    Start = m.Index, Length = m.Length, CharacterName = raw, SharedWithPlayer = player.Contains(raw),
+                    IsBot = users.Count > 0, SharedCharacter = users.Count > 1,
                     Shape = Value(m.Value, "MainBBType"),
                     Height = Number(Value(m.Value, "MainBBHeight"), 0),
                     Radius = Number(Value(m.Value, "MainBBRadius"), 0),
                     Speed = Number(Value(m.Value, "MaxSpeed"), 0),
                     Health = Number(Value(m.Value, "MaxHealth"), 0),
                     Regen = Number(Value(m.Value, "HealthRegenPerSec"), 0) };
-                // Tiny characters are invisible helpers that launch the real targets.
-                t.Selected = isBot && t.Radius > 1;
-                found.Add(t);
+                foreach (string bot in users.DefaultIfEmpty())
+                {
+                    var t = character.ForBot(bot == null ? null : Value(bot, "Name"));
+                    t.IsActive = t.IsBot && (all || order.Contains(t.BotName, StringComparer.OrdinalIgnoreCase));
+                    t.DisableScoring = bot != null && Same(Value(bot, "DisableScoring"), "true");
+                    found.Add(t);
+                }
             }
-            return found;
+            return found.OrderBy(t => t.IsActive && !t.DisableScoring && t.Radius > 1
+                ? order.FindIndex(n => Same(n, t.BotName)) : int.MaxValue).ToList();
         }
 
         const string BotSection = @"(?ms)^\[Bot Profile\]\r?\n.*?(?=^\[|\z)";
@@ -473,18 +514,46 @@ namespace ScenarioTweaker
             return Value(block, "AbilityProfileNames").Split(';').Select(s => Regex.Replace(s.Trim(), @"(?i)\.ab\w+$", "")).Where(s => s.Length > 0);
         }
 
-        // Dashes and leaps have their own speeds. One that the player or an unticked bot also uses stays as it is.
-        string Dashes(string result, List<Target> picked, double by)
+        static double Multiplier(Dictionary<string, double> speeds, string character)
         {
-            if (by == 1) return result;
-            var starts = new HashSet<int>(picked.Where(t => !t.SharedWithPlayer).Select(t => t.Start));
-            var ours = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var others = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (Match m in Sections("Character Profile", text))
-                (starts.Contains(m.Index) ? ours : others).UnionWith(Abilities(m.Value));
-            ours.ExceptWith(others);
-            return Regex.Replace(result, @"(?ms)^\[Movement Ability Profile\]\r?\n.*?(?=^\[|\z)", m =>
-                ours.Contains(Value(m.Value, "Name")) ? Scale(m.Value, DashKeys, by) : m.Value);
+            double by;
+            return speeds.TryGetValue(character, out by) ? by : 1;
+        }
+
+        // Resolve users after character splitting. A player, helper or untouched sibling
+        // still needs the original ability when another user changes speed.
+        static string Dashes(string body, Dictionary<string, double> speeds)
+        {
+            if (speeds.Count == 0) return body;
+            var users = Blocks(body, "Character").SelectMany(b =>
+                Value(b, "AbilityProfileNames").Split(';').Select(slot => slot.Trim())
+                    .Where(slot => !slot.Contains(".") || slot.EndsWith(".abilmov", StringComparison.OrdinalIgnoreCase))
+                    .Select(slot => new { Ability = Regex.Replace(slot, @"(?i)\.abilmov$", ""), Character = Value(b, "Name") }))
+                .ToLookup(u => u.Ability, StringComparer.OrdinalIgnoreCase);
+            var names = ProfileNames(body, "Movement Ability");
+            foreach (string name in names.ToList())
+            {
+                var groups = users[name].GroupBy(u => Multiplier(speeds, u.Character)).ToList();
+                foreach (var group in groups.Where(g => g.Key != 1))
+                {
+                    if (groups.Count == 1)
+                    {
+                        body = Edit(body, "Movement Ability", Names(new[] { name }), b => Scale(b, DashKeys, group.Key));
+                        continue;
+                    }
+                    string clone = Unique(names, name + " 2");
+                    string original = Profile(body, "Movement Ability Profile", name).Value;
+                    body = AppendProfile(body, SetFields(Scale(original, DashKeys, group.Key),
+                        new Dictionary<string, string> { { "Name", clone } }));
+                    var slots = new Regex(@"(?i)(^|;)([ \t]*)" + Regex.Escape(name) + @"(?=(?:\.abilmov)?[ \t]*(?:;|$))");
+                    body = Edit(body, "Character", Names(group.Select(u => u.Character)), b =>
+                        SetFields(b, new Dictionary<string, string> {
+                            { "AbilityProfileNames", slots.Replace(Value(b, "AbilityProfileNames", false), m =>
+                                m.Groups[1].Value + m.Groups[2].Value + clone) }
+                        }));
+                }
+            }
+            return body;
         }
 
         static string Format(double d) { return Math.Round(d, 5).ToString("0.0####", Inv); }
@@ -546,7 +615,7 @@ namespace ScenarioTweaker
             return AppendProfile(body, "[" + type + " Profile]" + nl + "Name=" + name + nl + string.Join(nl, settings) + nl);
         }
 
-        string AddVbr(string body, HashSet<string> characters, double speed)
+        string AddVbr(string body, HashSet<string> characters, Dictionary<string, double> speeds)
         {
             string dodge = Unique(ProfileNames(body, "Dodge"), "Tweaker_VBR");
             body = AddProfile(body, "Dodge", dodge,
@@ -569,15 +638,17 @@ namespace ScenarioTweaker
                 "LOSReactDurationMax=1.0", "LOSReactKillBot=false", "LOSReactKillBotTimerMin=0.5",
                 "LOSReactKillBotTimerMax=0.75", "InitialForwardMovementState=Forward", "InitialRightMovementState=Random",
                 "CounterStrafeOnCollision=false");
-            string velocity = Format(105 * speed);
-            body = Edit(body, "Character", characters, b => SetFields(b, new Dictionary<string, string> {
-                { "MaxSpeed", velocity }, { "FlightVelocityUp", velocity }, { "FlightVelocityDown", velocity },
-                { "Acceleration", "1600.0" }, { "FlightAccelUp", "1600.0" }, { "FlightAccelDown", "1600.0" },
-                { "Friction", "64.0" }, { "BrakingFrictionFactor", "32.0" }, { "BrakingDeceleration", "0.0" },
-                { "Gravity", "0.0" }, { "AirControl", "1.0" }, { "IsFlyer", "true" }, { "FlightObeysPitch", "false" },
-                { "IsFlyUpOnJumpAndCrouch", "false" }, { "ClampVelocityToInputSpeed", "true" },
-                { "BounceOffWalls", "false" }, { "DragCoefficient", "10.0" }
-            }));
+            body = Edit(body, "Character", characters, b => {
+                string velocity = Format(105 * Multiplier(speeds, Value(b, "Name")));
+                return SetFields(b, new Dictionary<string, string> {
+                    { "MaxSpeed", velocity }, { "FlightVelocityUp", velocity }, { "FlightVelocityDown", velocity },
+                    { "Acceleration", "1600.0" }, { "FlightAccelUp", "1600.0" }, { "FlightAccelDown", "1600.0" },
+                    { "Friction", "64.0" }, { "BrakingFrictionFactor", "32.0" }, { "BrakingDeceleration", "0.0" },
+                    { "Gravity", "0.0" }, { "AirControl", "1.0" }, { "IsFlyer", "true" }, { "FlightObeysPitch", "false" },
+                    { "IsFlyUpOnJumpAndCrouch", "false" }, { "ClampVelocityToInputSpeed", "true" },
+                    { "BounceOffWalls", "false" }, { "DragCoefficient", "10.0" }
+                });
+            });
             return Edit(body, "Bot", scoredBots, b => SetFields(b, new Dictionary<string, string> {
                 { "DodgeProfileNames", dodge }, { "DodgeProfileWeights", "1.0" }, { "NoDodging", "false" }
             }));
@@ -621,11 +692,10 @@ namespace ScenarioTweaker
             });
         }
 
-        string AddShrink(string body, ref string head)
+        static string ShrinkSteps(string body, string source, string rotation)
         {
-            string bot = Profile(body, "Bot Profile", primaryBot).Value;
+            string bot = Profile(body, "Bot Profile", source).Value;
             string character = Profile(body, "Character Profile", Value(bot, "CharacterProfile")).Value;
-            string rotation = Unique(ProfileNames(body, "Bot Rotation"), "Tweaker_Shrink");
             var botNames = ProfileNames(body, "Bot");
             var characterNames = ProfileNames(body, "Character");
             var steps = new List<string>();
@@ -642,15 +712,33 @@ namespace ScenarioTweaker
                 }));
                 steps.Add(step);
             }
-            body = AddProfile(body, "Bot Rotation", rotation, "ProfileNames=" + string.Join(";", steps),
+            return AddProfile(body, "Bot Rotation", rotation, "ProfileNames=" + string.Join(";", steps),
                 "ProfileWeights=" + string.Join(";", Enumerable.Repeat("1.0", steps.Count)),
                 "Randomized=false", "AllowRepeatEntries=true");
-            string entry = rotation + ".rot";
-            var slots = Entries(Value(head, "AddedBots")).Select(s => scoredBots.Contains(BotName(s)) ? entry : s);
+        }
+
+        string AddShrink(string body, ref string head, List<TargetEdit> edits)
+        {
+            // Uniform maps use the original single sequence. Distinct bots need their own
+            // sequences or every spawn slot would silently inherit the first bot's stats.
+            var bots = edits.Where(e => scoredBots.Contains(e.Target.BotName)).ToList();
+            bool distinct = bots.Select(e => e.Change.Stats).Distinct().Count() > 1;
+            var names = ProfileNames(body, "Bot Rotation");
+            var rotations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var available = Entries(Value(head, "BotCharacters")).ToList();
-            if (!available.Contains(entry, StringComparer.OrdinalIgnoreCase)) available.Add(entry);
+            foreach (string source in distinct ? bots.Select(e => e.Target.BotName) : new[] { primaryBot })
+            {
+                string rotation = Unique(names, "Tweaker_Shrink");
+                body = ShrinkSteps(body, source, rotation);
+                string entry = rotation + ".rot";
+                rotations[source] = entry;
+                if (!available.Contains(entry, StringComparer.OrdinalIgnoreCase)) available.Add(entry);
+            }
+            var slots = Entries(Value(head, "AddedBots")).Select(s => scoredBots.Contains(BotName(s))
+                ? rotations[distinct ? BotName(s) : primaryBot] : s).ToList();
             head = SetFields(head, new Dictionary<string, string> {
-                { "AddedBots", string.Join(";", slots.DefaultIfEmpty(entry)) }, { "BotCharacters", string.Join(";", available) }
+                { "AddedBots", string.Join(";", slots.Count > 0 ? slots.AsEnumerable() : rotations.Values) },
+                { "BotCharacters", string.Join(";", available) }
             });
             return body;
         }
@@ -830,47 +918,83 @@ namespace ScenarioTweaker
         // Returns the bytes of the new copy. The loaded scenario itself never changes.
         public byte[] Build(string newName, Change change, IEnumerable<Target> targets)
         {
-            Validate(change);
-            string result = text;
+            return Build(newName, change, targets.Select(t => new TargetEdit { Target = t, Change = change }));
+        }
+
+        List<TargetEdit> EffectiveEdits(IEnumerable<TargetEdit> edits)
+        {
+            var changes = edits.ToDictionary(e => e.Target, e => e.Change);
+            var original = new Change();
+            return Targets.Select(t => new TargetEdit {
+                Target = t, Change = changes.ContainsKey(t) ? changes[t] : original
+            }).ToList();
+        }
+
+        string EditCharacters(string body, int offset, List<TargetEdit> edits, bool mode,
+            Dictionary<string, double> speeds, HashSet<string> scored)
+        {
+            var names = ProfileNames(body, "Character");
             var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            // Last one first, so earlier positions stay correct.
-            List<Target> picked = targets.ToList();
-            var edits = change.HasStaticMode ? picked.Union(Targets.Where(t => t.SharedWithPlayer)) : picked;
-            foreach (Target t in edits.OrderByDescending(x => x.Start))
+            var copies = new List<string>();
+            // Change the original blocks backwards so their recorded offsets stay valid.
+            foreach (var family in edits.GroupBy(e => e.Target.Start).OrderByDescending(g => g.Key))
             {
+                Target t = family.First().Target;
                 string original = text.Substring(t.Start, t.Length);
-                string block = original;
-                if (!change.HasStaticMode || picked.Contains(t))
-                    block = ChangeHealth(Speed(Scale(block, SizeKeys, change.Size), change.Speed), t, change);
-                if (t.SharedWithPlayer && (change.HasStaticMode || block != original))
+                var buckets = family.GroupBy(e => e.Change.Stats).ToList();
+                var keep = buckets.FirstOrDefault(b => !b.First().Change.HasStats) ?? buckets.First();
+                foreach (var bucket in buckets)
                 {
-                    // Give the bots their own character, so the player stays the same.
-                    string oldName = Value(original, "Name"), botName = oldName + " Target";
-                    while (text.IndexOf("Name=" + botName, StringComparison.OrdinalIgnoreCase) >= 0) botName += "2";
-                    block = AppendProfile(original, new Regex(@"(?m)^Name=[^\r\n]*").Replace(block, m => "Name=" + botName, 1));
-                    moved[oldName] = botName;
+                    Change c = bucket.First().Change;
+                    string name = t.CharacterName;
+                    string block = ChangeHealth(Speed(Scale(original, SizeKeys, c.Size), c.Speed), t, c);
+                    bool split = t.SharedWithPlayer ? mode || c.HasStats : bucket != keep;
+                    if (split)
+                    {
+                        name = Unique(names, name + " Target");
+                        copies.Add(SetFields(block, new Dictionary<string, string> { { "Name", name } }));
+                        foreach (var edit in bucket) moved[edit.Target.BotName] = name;
+                    }
+                    else if (block != original)
+                    {
+                        int start = t.Start - offset;
+                        body = body.Remove(start, t.Length).Insert(start, block);
+                    }
+                    if (c.Speed != 1) speeds[name] = c.Speed;
+                    if (mode && bucket.Any(e => e.Target.IsBot && (scoredBots.Contains(e.Target.BotName) ||
+                        (scoredBots.Count == 0 && scoredCharacters.Contains(t.CharacterName))))) scored.Add(name);
                 }
-                result = result.Substring(0, t.Start) + block + result.Substring(t.Start + t.Length);
             }
-            if (moved.Count > 0)
-                result = Regex.Replace(result, BotSection, s => Regex.Replace(s.Value, @"(?m)^CharacterProfile=([^\r\n]*)", m =>
-                    moved.ContainsKey(m.Groups[1].Value.Trim()) ? "CharacterProfile=" + moved[m.Groups[1].Value.Trim()] : m.Value));
-            result = Dashes(result, picked, change.Speed);
-            string head = Head(text), body = result.Substring(head.Length);
-            // KovaaK's reads everything from [Map Data] to EOF as the map payload.
-            Match map = change.HasStaticMode ? MapHeader.Match(body) : Match.Empty;
-            string mapData = map.Success ? body.Substring(map.Index) : "";
-            if (map.Success) body = body.Substring(0, map.Index);
-            if (change.Vbr || change.Pressure)
-            {
-                var characters = Names(scoredCharacters.Select(n => moved.ContainsKey(n) ? moved[n] : n));
-                if (change.Vbr) body = AddVbr(body, characters, change.Speed);
-                if (change.Pressure) body = AddPressure(body, characters);
-            }
+            foreach (string copy in copies) body = AppendProfile(body, copy);
+            if (moved.Count == 0) return body;
+            return Regex.Replace(body, BotSection, m => {
+                string name;
+                return moved.TryGetValue(Value(m.Value, "Name"), out name)
+                    ? SetFields(m.Value, new Dictionary<string, string> { { "CharacterProfile", name } }) : m.Value;
+            });
+        }
+
+        public byte[] Build(string newName, Change scenarioChange, IEnumerable<TargetEdit> edits)
+        {
+            Change change = scenarioChange;
+            Validate(change);
+            // Everything from [Map Data] through EOF belongs to the map, even on non-static copies.
+            string head = Head(text);
+            Match map = MapHeader.Match(text);
+            string mapData = map.Success ? text.Substring(map.Index) : "";
+            string body = text.Substring(head.Length, text.Length - head.Length - mapData.Length);
+            var effective = EffectiveEdits(edits);
+            var speeds = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var characters = Names(new string[0]);
+            body = EditCharacters(body, head.Length, effective, change.HasStaticMode, speeds, characters);
+            body = Dashes(body, speeds);
+            if (change.Vbr) body = AddVbr(body, characters, speeds);
+            if (change.Pressure) body = AddPressure(body, characters);
             // Shrink copies the final equipment, health and matched hitboxes into each step.
             if (change.Pokeball || change.Bardpill || change.NeverMiss) body = PlayerWeapon(body, change);
-            if (change.Shrink) body = AddShrink(body, ref head);
-            if (mapData.Length > 0) body = AppendProfile(body, mapData);
+            if (change.Shrink) body = AddShrink(body, ref head, effective);
+            if (mapData.Length > 0)
+                body = change.HasStaticMode || !body.EndsWith("\n") ? AppendProfile(body, mapData) : body + mapData;
             if (change.Adaptive)
                 head = SetFields(head, new Dictionary<string, string> {
                     { "IsTargetSizeActive", "true" }, { "IsHeightLocked", "false" }, { "PerformanceMetricType", "Accuracy" },
@@ -884,6 +1008,9 @@ namespace ScenarioTweaker
                 });
             string credit = " (Edited copy of \"" + Value(head, "Name") + "\"" +
                 (Value(head, "AuthorsTag").Length > 0 ? " by " + Value(head, "AuthorsTag") : "") + CreditEnding;
+            string summary = CustomSummary(effective);
+            if (summary.Length > 0)
+                credit = (Value(head, "Description").Length > 0 ? " | " : "") + summary + credit;
             head = new Regex(@"(?m)^(" + Bom + @")?Name=[^\r\n]*").Replace(head, m => m.Groups[1].Value + "Name=" + newName, 1);
             var description = new Regex(@"(?m)^(?:" + Bom + @")?Description=[^\r\n]*");
             if (description.IsMatch(head)) head = description.Replace(head, m => m.Value + credit, 1);
@@ -896,14 +1023,51 @@ namespace ScenarioTweaker
             return Bytes.GetBytes(head + body);
         }
 
-        public string SuggestName(Change c)
+        static string Clean(string name)
+        {
+            return Regex.Replace(Regex.Replace(name, @"[^\x20-\x7E]|[<>:""/\\|?*]", ""), " {2,}", " ").Trim();
+        }
+
+        static string Changes(Change c)
         {
             var parts = new List<string>();
             if (c.Size != 1) parts.Add(Percent(c.Size) + (c.Size > 1 ? " Bigger" : " Smaller"));
             if (c.Speed != 1) parts.Add(Percent(c.Speed) + (c.Speed > 1 ? " Faster" : " Slower"));
             parts.AddRange(c.Modes());
-            string clean = Regex.Replace(Name, @"[^\x20-\x7E]|[<>:""/\\|?*]", "");
-            return Regex.Replace(clean + " " + string.Join(" ", parts) + Ending(c), " {2,}", " ").Trim();
+            return (string.Join(" ", parts) + Ending(c)).Trim();
+        }
+
+        public string SuggestName(Change c) { return Clean(Name + " " + Changes(c)); }
+
+        // Keep the raw profile bytes for the description. Only filenames need sanitizing.
+        static string CustomSummary(List<TargetEdit> edits)
+        {
+            var relevant = edits.Where(e => (e.Target.IsBot && e.Target.Radius > 1) || e.Change.HasStats);
+            if (relevant.Select(e => e.Change.Stats).Distinct().Take(2).Count() < 2) return "";
+            return string.Join(", ", edits.Where(e => e.Change.HasStats).Select(e =>
+                (e.Target.BotName ?? e.Target.CharacterName) + " " + Changes(new Change().WithStats(e.Change))));
+        }
+
+        public string SuggestName(Change scenarioChange, IEnumerable<TargetEdit> edits)
+        {
+            return SuggestName(scenarioChange, edits, 100);
+        }
+
+        internal string SuggestName(Change scenarioChange, IEnumerable<TargetEdit> edits, int limit)
+        {
+            var effective = EffectiveEdits(edits);
+            string summary = CustomSummary(effective);
+            var changed = effective.Where(e => e.Change.HasStats).ToList();
+            if (summary.Length == 0)
+                return SuggestName(scenarioChange.WithStats(changed.Count == 0 ? new Change() : changed[0].Change));
+            string modes = string.Join(" ", scenarioChange.Modes());
+            string name = Clean(Name + " - " + Readable(summary) + " " + modes);
+            if (name.Length <= limit) return name;
+            string suffix = Clean("Custom (" + changed.Count + (changed.Count == 1 ? " bot) " : " bots) ") + modes);
+            string prefix = Clean(Name);
+            while (prefix.Length + suffix.Length + 1 > limit && prefix.Length > 0)
+                prefix = prefix.Substring(0, Math.Max(0, prefix.LastIndexOf(' ')));
+            return (prefix + " " + suffix).Trim();
         }
 
         // The part of the name that tells variants apart, such as " 130% HP 50% Regen".
@@ -1077,7 +1241,13 @@ namespace ScenarioTweaker
 
         public ScenarioInfo SaveCopy(Scenario source, string name, Change change, IEnumerable<Target> picked)
         {
-            byte[] bytes = source.Build(name, change, picked);
+            return SaveCopy(source, name, change, picked.Select(t => new TargetEdit { Target = t, Change = change }));
+        }
+
+        public ScenarioInfo SaveCopy(Scenario source, string newName, Change scenarioChange, IEnumerable<TargetEdit> edits)
+        {
+            string name = newName;
+            byte[] bytes = source.Build(name, scenarioChange, edits);
             var copy = CopyInfo(Save(name, bytes), name, source.Author, bytes);
             copy.ModifiedUtc = DateTime.UtcNow;
             return copy;

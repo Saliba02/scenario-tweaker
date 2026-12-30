@@ -1,6 +1,7 @@
 // The window: shows the list, the sliders and the preview, and calls Core.cs.
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -46,6 +47,10 @@ namespace ScenarioTweaker
         readonly Panel panel;
         readonly TextBox other;
         readonly double min, max;
+        bool single, loading;
+        string batchOther = "";
+        List<double> batch = new List<double>();
+        IEnumerable<ToggleButton> Chips { get { return panel.Children.OfType<ToggleButton>(); } }
 
         public ChipRow(Panel panel, TextBox other, double min, double max, Action changed, params double[] values)
         {
@@ -54,10 +59,23 @@ namespace ScenarioTweaker
             {
                 var chip = new ToggleButton { Content = v.ToString(CultureInfo.InvariantCulture), Tag = v };
                 System.Windows.Automation.AutomationProperties.SetName(chip, chip.Content + "%");
-                chip.Click += (s, e) => changed();
+                chip.Click += (s, e) => {
+                    if (single)
+                    {
+                        loading = true;
+                        foreach (var sibling in Chips) if (sibling != chip) sibling.IsChecked = false;
+                        other.Text = "";
+                        loading = false;
+                    }
+                    changed();
+                };
                 panel.Children.Add(chip);
             }
-            other.TextChanged += (s, e) => changed();
+            other.TextChanged += (s, e) => {
+                if (loading) return;
+                if (single) foreach (var chip in Chips) chip.IsChecked = false;
+                changed();
+            };
         }
 
         public bool Enabled { set { panel.IsEnabled = other.IsEnabled = value; } get { return panel.IsEnabled; } }
@@ -73,21 +91,77 @@ namespace ScenarioTweaker
         public List<double> Values()
         {
             if (!Enabled) return new List<double>();
-            var all = panel.Children.OfType<ToggleButton>().Where(c => c.IsChecked == true).Select(c => (double)c.Tag).ToList();
+            var all = Chips.Where(c => c.IsChecked == true).Select(c => (double)c.Tag).ToList();
             double v;
             if (Typed(out v)) all.Add(v);
             return all.Distinct().OrderBy(x => x).ToList();
         }
 
-        public void Clear()
+        // Keep batch ticks separate while the same controls edit one bot.
+        public void Show(bool individual, double value, bool reset)
         {
-            foreach (ToggleButton c in panel.Children.OfType<ToggleButton>()) c.IsChecked = false;
-            other.Text = "";
+            if (reset) { batch.Clear(); batchOther = ""; }
+            else if (!single)
+            {
+                batch = Chips.Where(c => c.IsChecked == true).Select(c => (double)c.Tag).ToList();
+                batchOther = other.Text;
+            }
+            loading = true;
+            single = individual;
+            double percent = Math.Round(value * 100, 10);
+            foreach (var chip in Chips)
+                chip.IsChecked = single ? (double)chip.Tag == percent : batch.Contains((double)chip.Tag);
+            other.Text = !single ? batchOther : value < 0 || Chips.Any(c => c.IsChecked == true)
+                ? "" : percent.ToString(CultureInfo.InvariantCulture);
+            loading = false;
         }
     }
 
-    // One copy that will be made.
-    class Plan { public string Name; public Change Change; }
+    class TargetRow : INotifyPropertyChanged
+    {
+        public Target Target { get; set; }
+        public string Name { get { return Target.DisplayBot; } }
+        public bool Compact { get; set; }
+        public string Detail
+        {
+            get
+            {
+                if (!Compact) return Target.Detail;
+                return string.Format(CultureInfo.InvariantCulture, "{0:0.##} × {1:0.##} · speed {2:0.##}",
+                    Target.Height, Target.Radius * 2, Target.Speed);
+            }
+        }
+        public bool Selected { get { return Target.Selected; } set { Target.Selected = value; } }
+        public string Badge { get; private set; }
+        public bool Editing { get; private set; }
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        public void Show(bool editing, Change c)
+        {
+            var parts = new List<string>();
+            if (c.Size != 1) parts.Add(Delta(c.Size) + " size");
+            if (c.Speed != 1) parts.Add(Delta(c.Speed) + " spd");
+            if (c.Health != 1) parts.Add(c.Health.ToString("0.#%", CultureInfo.InvariantCulture) + " HP");
+            if (c.Regen >= 0) parts.Add(c.Regen.ToString("0.#%", CultureInfo.InvariantCulture) + " regen");
+            string badge = string.Join(" · ", parts);
+            if (Editing == editing && Badge == badge) return;
+            Editing = editing;
+            Badge = badge;
+            if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs(null));
+        }
+
+        static string Delta(double by)
+        {
+            return (by - 1).ToString("+0.#%;-0.#%;0%", CultureInfo.InvariantCulture);
+        }
+    }
+
+    class Plan
+    {
+        public string Name;
+        public Change ScenarioChange, Batch;
+        public List<TargetEdit> Edits;
+    }
 
     public class MainView
     {
@@ -95,6 +169,11 @@ namespace ScenarioTweaker
         Library library;
         List<ScenarioInfo> all = new List<ScenarioInfo>();
         Scenario current;
+        Target activeTarget;
+        readonly Dictionary<Target, Change> settings = new Dictionary<Target, Change>();
+        List<TargetRow> rows;
+        readonly ToggleButton allBots;
+        readonly Button resetBot;
         List<ScenarioInfo> found = new List<ScenarioInfo>();
         int foundTotal, searchNumber, openNumber, loadNumber;
         const int MostCopies = 60;
@@ -183,8 +262,8 @@ namespace ScenarioTweaker
             };
             Connect(sizeSlider, sizeBox);
             Connect(speedSlider, speedBox);
-            health = new ChipRow(Get<Panel>("HealthChips"), Get<TextBox>("HealthOther"), 1, 10000, Update, 20, 50, 80, 90, 110, 130, 150, 200, 300);
-            regen = new ChipRow(Get<Panel>("RegenChips"), Get<TextBox>("RegenOther"), 0, 100000, Update, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100);
+            health = new ChipRow(Get<Panel>("HealthChips"), Get<TextBox>("HealthOther"), 1, 10000, HealthChanged, 20, 50, 80, 90, 110, 130, 150, 200, 300);
+            regen = new ChipRow(Get<Panel>("RegenChips"), Get<TextBox>("RegenOther"), 0, 100000, HealthChanged, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100);
             neverMiss = Get<ToggleButton>("NeverMiss");
             vbr = Get<ToggleButton>("ModeVbr");
             pressure = Get<ToggleButton>("ModePressure");
@@ -200,13 +279,20 @@ namespace ScenarioTweaker
             neverMiss.Checked += (s, e) => bardpill.IsChecked = false;
             pokeball.Checked += (s, e) => bardpill.IsChecked = false;
             copyName.TextChanged += (s, e) => { if (!busy) { nameIsMine = copyName.Text.Trim().Length > 0; Update(); } };
+            allBots = Get<ToggleButton>("AllBotsButton");
+            resetBot = Get<Button>("ResetBot");
+            allBots.Click += (s, e) => ShowScope(null, false);
+            resetBot.Click += (s, e) => {
+                settings[activeTarget] = new Change();
+                ShowScope(activeTarget, false);
+            };
             Get<Button>("Reset").Click += (s, e) => {
                 foreach (var toggle in rules) toggle.IsChecked = false;
-                SetPercent(sizeBox, 100); SetPercent(speedBox, 100); health.Clear(); regen.Clear(); Update();
+                ResetTargets();
             };
             Get<Button>("Refresh").Click += (s, e) => { if (IsOnline) SearchOnline(found.Count > 0); else LoadList(); };
             Get<Button>("PickFolder").Click += (s, e) => PickFolder();
-            Get<ItemsControl>("TargetsList").AddHandler(CheckBox.ClickEvent, new RoutedEventHandler((s, e) => Update()));
+            Get<ItemsControl>("TargetsList").AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(TargetClick));
             create.Click += (s, e) => Create();
             Window.Loaded += (s, e) => LoadList();
             Window.SourceInitialized += (s, e) => Look.DarkTitleBar(Window);
@@ -507,13 +593,73 @@ namespace ScenarioTweaker
             nameIsMine = false;
             Get<TextBlock>("Title").Text = current.Name;
             Get<TextBlock>("Subtitle").Text = info.Detail;
-            Get<ItemsControl>("TargetsList").ItemsSource = current.Targets;
+            bool compact = current.Targets.Count > 3;
+            rows = current.Targets.Select(t => new TargetRow { Target = t, Compact = compact }).ToList();
+            var items = Get<ItemsControl>("TargetsList");
+            items.Tag = compact ? 2 : 1;
+            items.ItemsSource = rows;
+            ((ScrollViewer)items.Parent).ScrollToTop();
             Get<Border>("TargetsPanel").Visibility = current.Targets.Count > 1 || current.Targets.Any(t => !t.Selected) ? Visibility.Visible : Visibility.Collapsed;
             Get<Grid>("Empty").Visibility = Visibility.Collapsed;
             Get<Grid>("Editor").Visibility = Visibility.Visible;
             UpdateFolderButtons();
-            Update();
+            ResetTargets();
             motion.Settle(Get<Grid>("Editor"));
+        }
+
+        void ResetTargets()
+        {
+            settings.Clear();
+            foreach (var t in current.Targets) settings[t] = new Change();
+            ShowScope(null, true);
+        }
+
+        void TargetClick(object sender, RoutedEventArgs e)
+        {
+            var source = (Control)e.OriginalSource;
+            var row = (TargetRow)source.DataContext;
+            if (source is Button)
+            {
+                row.Selected = true;
+                ShowScope(row.Target, false);
+            }
+            else ShowScope(activeTarget != null && activeTarget.Selected ? activeTarget : null, false);
+        }
+
+        void ShowScope(Target target, bool reset)
+        {
+            busy = true;
+            activeTarget = target;
+            allBots.IsChecked = target == null;
+            var scope = target == null ? Picked() : new List<Target> { target };
+            ShowPercent(sizeSlider, sizeBox, scope.Select(t => settings[t].Size));
+            ShowPercent(speedSlider, speedBox, scope.Select(t => settings[t].Speed));
+            var change = target == null ? new Change() : settings[target];
+            health.Show(target != null, change.Health == 1 ? -1 : change.Health, reset);
+            regen.Show(target != null, change.Regen, reset);
+            busy = false;
+            Update();
+        }
+
+        static void ShowPercent(Slider slider, TextBox box, IEnumerable<double> values)
+        {
+            var distinct = values.DefaultIfEmpty(1).Distinct().Take(2).ToList();
+            bool mixed = distinct.Count > 1;
+            box.Tag = mixed ? "Mixed" : null;
+            slider.Value = mixed ? 100 : distinct[0] * 100;
+            box.Text = mixed ? "" : Math.Round(distinct[0] * 100, 10).ToString(CultureInfo.InvariantCulture);
+        }
+
+        void HealthChanged()
+        {
+            if (busy || current == null) return;
+            if (activeTarget != null)
+            {
+                var c = settings[activeTarget];
+                if (!health.Wrong) c.Health = health.Values().DefaultIfEmpty(100).First() / 100;
+                if (!regen.Wrong) c.Regen = regen.Values().DefaultIfEmpty(-100).First() / 100;
+            }
+            Update();
         }
 
         // Keeps a slider and its number box in step. The box can go past the slider's ends.
@@ -523,8 +669,20 @@ namespace ScenarioTweaker
             slider.ValueChanged += (s, e) => { if (!busy) SetPercent(box, slider.IsKeyboardFocused ? Math.Round(slider.Value) : Math.Round(slider.Value / 5) * 5); };
             box.TextChanged += (s, e) =>
             {
+                if (busy || current == null) return;
+                box.Tag = null;
                 double v;
-                if (Percent(box, out v)) { bool was = busy; busy = true; slider.Value = v; busy = was; }
+                if (Percent(box, out v))
+                {
+                    busy = true;
+                    slider.Value = v;
+                    busy = false;
+                    foreach (var t in current.Targets.Where(t => activeTarget == null ? t.Selected : t == activeTarget))
+                    {
+                        if (box == sizeBox) settings[t].Size = v / 100;
+                        else settings[t].Speed = v / 100;
+                    }
+                }
                 Update();
             };
         }
@@ -538,34 +696,35 @@ namespace ScenarioTweaker
 
         List<Target> Picked() { return current.Targets.Where(t => t.Selected).ToList(); }
 
-        // Every copy the person is asking for: each ticked health with each ticked regen.
-        // Returns null if a box has no usable number.
-        List<Change> AllWanted()
+        Change Effective(Target t, Change modes)
         {
-            Change b = Wanted();
-            if (b == null || health.Wrong || regen.Wrong) return null;
-            var all = from h in OrKeep(health.Values().Select(v => v / 100), 1)
-                      from r in OrKeep(regen.Values().Select(v => v / 100), -1)
-                      select b.WithHealth(h, r);
-            return all.Where(c => !c.IsNothing).ToList();
+            var c = modes.WithStats(settings[t]);
+            if (!modes.Vbr && t.Speed <= 0) c.Speed = 1;
+            return c;
         }
 
-        static IEnumerable<double> OrKeep(IEnumerable<double> values, double keep) { return values.DefaultIfEmpty(keep); }
-
-        // Names the copies. One copy gets exactly the name in the box; several get their own ending each.
-        List<Plan> Plans(List<Change> changes)
+        // A batch overrides only the ticked dimensions. All other values come from the bot.
+        List<Plan> Plans(List<TargetEdit> original, Change modes, List<double> hp, List<double> rg)
         {
-            string name = copyName.Text.Trim();
-            return changes.Select(c => new Plan { Change = c, Name = changes.Count == 1 ? name : (name + Scenario.Ending(c)).Trim() }).ToList();
+            var result = new List<Plan>();
+            foreach (double h in hp.DefaultIfEmpty(-1))
+            foreach (double r in rg.DefaultIfEmpty(-1))
+            {
+                var edits = original.Select(e => new TargetEdit {
+                    Target = e.Target,
+                    Change = e.Change.WithHealth(h < 0 ? e.Change.Health : h / 100,
+                        r < 0 || e.Target.Regen < 0 ? e.Change.Regen : r / 100)
+                }).ToList();
+                if (edits.Any(e => !e.Change.IsNothing))
+                    result.Add(new Plan { Edits = edits, ScenarioChange = modes,
+                        Batch = new Change { Health = h < 0 ? 1 : h / 100, Regen = r < 0 ? -1 : r / 100 } });
+            }
+            return result;
         }
 
-        // Settings shared by every copy.
-        Change Wanted()
+        Change Modes()
         {
-            double size, speed = 100;
-            if (!Percent(sizeBox, out size) || (speedBox.IsEnabled && !Percent(speedBox, out speed))) return null;
             return new Change {
-                Size = size / 100, Speed = speed / 100,
                 NeverMiss = current.CanNeverMiss && neverMiss.IsChecked == true,
                 Vbr = current.CanVbr && vbr.IsChecked == true,
                 Pressure = current.CanPressure && pressure.IsChecked == true,
@@ -609,14 +768,18 @@ namespace ScenarioTweaker
             hint.Text = notes.Count == 0 ? "1 miss ends the run · Hitbox synced 1:1" : string.Join(" · ", notes);
         }
 
+        List<Plan> plans = new List<Plan>();
+
         void Update()
         {
             if (current == null) return;
             UpdateModes();
             List<Target> picked = Picked();
-            bool moves = (vbr.IsEnabled && vbr.IsChecked == true) || picked.Any(t => t.Speed > 0);
+            var modes = Modes();
+            var scope = activeTarget == null ? picked : new List<Target> { activeTarget };
+            bool moves = modes.Vbr || scope.Any(t => t.Speed > 0);
             speedSlider.IsEnabled = speedBox.IsEnabled = moves;
-            bool heals = current.CanKill && picked.Any(t => t.Regen >= 0);
+            bool heals = current.CanKill && scope.Any(t => t.Regen >= 0);
             health.Enabled = current.CanKill;
             regen.Enabled = heals;
             Get<TextBlock>("TargetsTitle").Text = "Targets to change (" + picked.Count + " of " + current.Targets.Count + ")";
@@ -626,32 +789,57 @@ namespace ScenarioTweaker
             else if (!heals && picked.Count > 0) notes.Add("These targets lose health by themselves, so Regen is off.");
             Get<TextBlock>("Note").Text = notes.Count > 0 ? string.Join(" ", notes) : "The timer always stays the same as the original.";
 
-            List<Change> changes = AllWanted();
-            Change change = changes == null ? null : changes.FirstOrDefault() ?? new Change();
-            bool several = changes != null && changes.Count > 1;
-            if (change != null && !nameIsMine)
+            double number;
+            bool invalid = health.Wrong || regen.Wrong ||
+                (sizeBox.Tag == null && !Percent(sizeBox, out number)) ||
+                (moves && speedBox.Tag == null && !Percent(speedBox, out number));
+            var edits = picked.Select(t => new TargetEdit { Target = t, Change = Effective(t, modes) }).ToList();
+            var hp = activeTarget == null ? health.Values() : new List<double>();
+            var rg = activeTarget == null ? regen.Values() : new List<double>();
+            plans = invalid ? new List<Plan>() : Plans(edits, modes, hp, rg);
+            bool several = plans.Count > 1;
+            if (!invalid && !nameIsMine)
             {
+                int limit = copyName.MaxLength;
+                if (several)
+                {
+                    limit -= plans.Max(p => Scenario.Ending(p.Batch).Length);
+                    foreach (var e in edits)
+                    {
+                        if (hp.Count > 0) e.Change.Health = 1;
+                        if (rg.Count > 0) e.Change.Regen = -1;
+                    }
+                }
                 busy = true;
-                copyName.Text = current.SuggestName(several ? change.WithHealth(1, -1) : change);
+                copyName.Text = current.SuggestName(modes, plans.Count == 1 ? plans[0].Edits : edits, limit);
                 busy = false;
             }
-            List<Plan> plans = changes == null ? new List<Plan>() : Plans(changes);
+            foreach (var p in plans)
+                p.Name = (copyName.Text.Trim() + (several ? Scenario.Ending(p.Batch) : "")).Trim();
             List<Plan> fresh = Fresh(plans);
             copyName.ToolTip = several ? "Start of each name" : "Name of your copy";
             System.Windows.Automation.AutomationProperties.SetName(copyName, (string)copyName.ToolTip);
-            Get<TextBlock>("AfterLabel").Text = several ? "Your copies (first of " + changes.Count + ")" : "Your copy";
+            string suffix = activeTarget == null ? "" : " · " + activeTarget.DisplayBot;
+            Get<TextBlock>("BeforeLabel").Text = "Original" + suffix;
+            Get<TextBlock>("AfterLabel").Text = several ? "Your copies (first of " + plans.Count + ")" : "Your copy" + suffix;
+            foreach (var row in rows) row.Show(row.Target == activeTarget, Effective(row.Target, modes));
+            resetBot.Visibility = activeTarget != null && !settings[activeTarget].IsNothing ? Visibility.Visible : Visibility.Collapsed;
             create.Content = several ? "Create " + Math.Max(fresh.Count, 1) + (fresh.Count > 1 ? " copies" : " copy") : "Create copy";
             string problem =
-                change == null ? Wrong() :
+                invalid ? Wrong() :
                 picked.Count == 0 ? "Tick at least one target to change." :
-                change.IsNothing ? (current.IsStaticClicking ? "Move a slider, tick a value, or pick a static mode." :
+                plans.Count == 0 ? (current.IsStaticClicking ? "Move a slider, tick a value, or pick a static mode." :
                     "Move a slider or tick a value to change something.") :
-                changes.Count > MostCopies ? "That would make " + changes.Count + " copies. The most at once is " + MostCopies + ", so untick a few." :
+                plans.Count > MostCopies ? "That would make " + plans.Count + " copies. The most at once is " + MostCopies + ", so untick a few." :
                 fresh.Count == 0 && several ? "You already have all of these copies." :
                 library.NameProblem((fresh.FirstOrDefault() ?? plans[0]).Name, all);
             create.IsEnabled = problem == null;
             Say(problem ?? (several ? Names(fresh, plans.Count - fresh.Count) : "Your original stays exactly as it is."), false);
-            DrawBalls(picked, change);
+            var candidates = plans.Count == 0 ? edits : plans[0].Edits;
+            var edit = activeTarget == null ? candidates.OrderByDescending(e => e.Change.HasStats)
+                .ThenByDescending(e => e.Target.Radius).FirstOrDefault() : candidates.FirstOrDefault(e => e.Target == activeTarget);
+            Target preview = edit == null ? current.Targets.FirstOrDefault() : edit.Target;
+            DrawBalls(preview, edit == null ? new Change() : edit.Change);
         }
 
         string Wrong()
@@ -686,7 +874,6 @@ namespace ScenarioTweaker
 
         void Create()
         {
-            List<Plan> plans = Plans(AllWanted());
             List<Plan> todo = Fresh(plans);
             ScenarioInfo saved = null;
             int made = 0;
@@ -697,7 +884,7 @@ namespace ScenarioTweaker
                 if (trouble != null) break;
                 try
                 {
-                    saved = library.SaveCopy(current, p.Name, p.Change, Picked());
+                    saved = library.SaveCopy(current, p.Name, p.ScenarioChange, p.Edits);
                     all.Add(saved);
                     made++;
                 }
@@ -859,9 +1046,8 @@ namespace ScenarioTweaker
 
         // ---- The preview ----
 
-        void DrawBalls(List<Target> picked, Change change)
+        void DrawBalls(Target t, Change change)
         {
-            Target t = picked.OrderByDescending(x => x.Radius).FirstOrDefault() ?? current.Targets.FirstOrDefault();
             areaBefore.Visibility = areaAfter.Visibility = t == null ? Visibility.Hidden : Visibility.Visible;
             if (t == null)
             {

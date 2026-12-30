@@ -154,6 +154,7 @@
     </DataTemplate>
 
     <Style TargetType="Button">
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
       <Setter Property="FontWeight" Value="Medium"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Padding" Value="14,8"/>
@@ -169,7 +170,7 @@
               <Border x:Name="wash" Background="{StaticResource Wash}" CornerRadius="5" Opacity="0" IsHitTestVisible="False"/>
               <Border x:Name="band" Background="{StaticResource Band}" CornerRadius="5" Opacity="0" IsHitTestVisible="False"/>
               <Border x:Name="rim" BorderBrush="#003F3F46" BorderThickness="1" CornerRadius="5" Padding="{TemplateBinding Padding}">
-                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
               </Border>
             </Grid>
             <ControlTemplate.Triggers>
@@ -252,12 +253,12 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="CheckBox">
-            <StackPanel Orientation="Horizontal" Background="Transparent">
+            <DockPanel Background="Transparent">
               <Border x:Name="b" Width="16" Height="16" CornerRadius="4" Background="{StaticResource Field}" BorderBrush="#6A6A72" BorderThickness="1">
                 <Path x:Name="tick" Data="M3,7 L6,10 L11,4" Stroke="#09090B" StrokeThickness="2" Visibility="Collapsed"/>
               </Border>
               <ContentPresenter Margin="10,0,0,0" VerticalAlignment="Center"/>
-            </StackPanel>
+            </DockPanel>
             <ControlTemplate.Triggers>
               <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="b" Property="Background" Value="White"/><Setter TargetName="b" Property="BorderBrush" Value="White"/>
@@ -477,7 +478,8 @@
         <Border Grid.Row="1" Panel.ZIndex="1" Style="{StaticResource Section}">
           <DockPanel>
             <StackPanel DockPanel.Dock="Top" Margin="20,14,20,0">
-              <TextBlock Text="Original" Style="{StaticResource Heading}" Height="26" Foreground="{StaticResource Soft}"/>
+              <TextBlock x:Name="BeforeLabel" Text="Original" Style="{StaticResource Heading}" Height="26"
+                         TextTrimming="CharacterEllipsis" Foreground="{StaticResource Soft}"/>
               <ContentControl x:Name="BeforeInfo" ContentTemplate="{StaticResource Facts}" Foreground="#C4C4C8" Focusable="False"/>
             </StackPanel>
             <Canvas x:Name="Before" ClipToBounds="True" UseLayoutRounding="False" IsHitTestVisible="False">
@@ -568,16 +570,45 @@
             </DockPanel>
           </StackPanel>
         </Border>
-        <Border Grid.Row="5" Grid.ColumnSpan="2" x:Name="TargetsPanel" Style="{StaticResource Section}" Padding="20,5" Visibility="Collapsed">
+        <Border Grid.Row="5" Grid.ColumnSpan="2" x:Name="TargetsPanel" Style="{StaticResource Section}" Padding="20,3" Visibility="Collapsed">
           <StackPanel>
-            <TextBlock x:Name="TargetsTitle" Style="{StaticResource Heading}" Margin="0,0,0,2"/>
-            <ScrollViewer MaxHeight="75" VerticalScrollBarVisibility="Auto">
+            <DockPanel Height="28" LastChildFill="False">
+              <TextBlock x:Name="TargetsTitle" Style="{StaticResource Heading}" VerticalAlignment="Center"/>
+              <ToggleButton x:Name="AllBotsButton" Content="All bots" IsChecked="True" Style="{StaticResource RuleToggle}"
+                            Padding="12,0" Margin="10,0,0,0" ToolTip="Edit the checked bots together"/>
+              <Button DockPanel.Dock="Right" x:Name="ResetBot" Content="Reset bot" Padding="10,0" FontSize="14"
+                      Background="Transparent" Foreground="{StaticResource Soft}" Visibility="Collapsed"/>
+            </DockPanel>
+            <ScrollViewer MaxHeight="75" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <ItemsControl x:Name="TargetsList">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <UniformGrid Columns="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}"/>
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>
-                    <CheckBox IsChecked="{Binding Selected}" Margin="0,2">
-                      <TextBlock FontSize="14"><Run Text="{Binding Name, Mode=OneWay}"/><Run Text="   "/><Run Text="{Binding Detail, Mode=OneWay}" Foreground="#85858C"/></TextBlock>
+                    <CheckBox IsChecked="{Binding Selected}" Height="25" Margin="0,0,6,0" AutomationProperties.Name="{Binding Name}">
+                      <Button HorizontalContentAlignment="Stretch" Padding="0" Background="Transparent" FontSize="14"
+                              ToolTip="{Binding Target.Detail}" AutomationProperties.Name="{Binding Name}">
+                        <Border x:Name="selection" BorderThickness="1" CornerRadius="4" Padding="6,0">
+                          <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding Badge}" Foreground="{StaticResource Ink}"
+                                       MaxWidth="210" TextTrimming="CharacterEllipsis" ToolTip="{Binding Badge}"
+                                       FontFamily="Cascadia Mono, Consolas" FontSize="12" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                            <TextBlock Foreground="{StaticResource Ink}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
+                              <Run Text="{Binding Name, Mode=OneWay}"/><Run Text="   "/><Run Text="{Binding Detail, Mode=OneWay}" Foreground="#85858C"/>
+                            </TextBlock>
+                          </DockPanel>
+                        </Border>
+                      </Button>
                     </CheckBox>
+                    <DataTemplate.Triggers>
+                      <DataTrigger Binding="{Binding Editing}" Value="True">
+                        <Setter TargetName="selection" Property="Background" Value="#242428"/>
+                        <Setter TargetName="selection" Property="BorderBrush" Value="#929299"/>
+                      </DataTrigger>
+                    </DataTemplate.Triggers>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>

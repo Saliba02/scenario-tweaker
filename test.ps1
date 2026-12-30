@@ -210,6 +210,7 @@ public class TestWorkshop : IWorkshop
             new[] { "PRVL Boingsphere Hard 15% Bigger", "PRVL Boingsphere Hard", "115% SIZE" },
             new[] { "Smoothsphere 10% Slower 200% HP", "Smoothsphere", "90% SPEED  \u00b7  200% HP" },
             new[] { "Custom warmup", "Custom warmup", "" },
+            new[] { "VGS - Close Long 50% Bigger, Far Fast 20% Faster", "VGS", "Close Long 50% Bigger, Far Fast 20% Faster" },
             new[] { "Mix 15% Smaller 7.5% Faster 50% Regen", "Mix", "85% SIZE  \u00b7  107.5% SPEED  \u00b7  50% REGEN" },
             new[] { "VT 1w3ts Intermediate S5 Never Miss", "VT 1w3ts Intermediate S5", "NEVER MISS" },
             new[] { "Mix 15% Smaller Never Miss 150% HP 10% Regen", "Mix", "85% SIZE  \u00b7  NEVER MISS  \u00b7  150% HP  \u00b7  10% REGEN" },
@@ -1059,14 +1060,16 @@ Name=Third
 CharacterProfile=PILOT
 '@
 $sharedSource = Read-PracticeText ($sample.Replace('BB Gun;;;;;;;','BB Gun') + $lf + $extraBot)
-$pilot = $sharedSource.Targets | Where-Object Name -eq Pilot
+$pilots = @($sharedSource.Targets | Where-Object CharacterName -eq Pilot)
 $dot = $sharedSource.Targets | Where-Object Name -eq Dot
-$pilot.Selected = $false
-Assert-That ($pilot.SharedWithPlayer -and $sharedSource.CanNeverMiss) 'explicit player also used as bot'
+foreach ($pilot in $pilots) { $pilot.Selected = $false }
+Assert-That (($pilots.Name -join ';') -ceq 'Second;Third' -and ($pilots.Start | Select-Object -Unique).Count -eq 1 -and
+    @($pilots | Where-Object SharedWithPlayer).Count -eq 2 -and $sharedSource.CanNeverMiss) 'both bots use the explicit player'
 $splitText = [Text.Encoding]::UTF8.GetString($sharedSource.Build('Split', $never, [ScenarioTweaker.Target[]]@($dot)))
 $splitCopy = Read-PracticeText $splitText
 $splitBot = Get-Profile $splitText Character 'Pilot Target'
-Assert-That ($splitCopy.AlreadyNeverMiss -and $splitCopy.Targets.Count -eq 2 -and !($splitCopy.Targets | Where-Object SharedWithPlayer) -and
+Assert-That ($splitCopy.AlreadyNeverMiss -and $splitCopy.Targets.Count -eq 3 -and !($splitCopy.Targets | Where-Object SharedWithPlayer) -and
+    @($splitCopy.Targets.Start | Select-Object -Unique).Count -eq 2 -and
     [regex]::Matches($splitText, '(?m)^CharacterProfile=Pilot Target\r?$').Count -eq 2 -and
     $splitBot -cmatch '(?m)^WeaponProfileNames=\r?$' -and (Get-Setting $splitBot BlockSelfDamage) -ceq 'true' -and
     (Get-Setting $splitBot MaxHealth) -ceq '75.0') 'Never Miss redirects both references and disarms the split bot while keeping HP and protections'
@@ -1629,6 +1632,160 @@ foreach ($nl in "`n","`r`n") {
         Assert-That ($copy.Equals($expected, [StringComparison]::Ordinal)) "$label all profiles in order, one blank line before the map"
     }
 }
+function New-BotEdit($target, $size = 1, $speed = 1, $health = 1, $regen = -1) {
+    [ScenarioTweaker.TargetEdit]@{ Target=$target; Change=@{ Size=$size; Speed=$speed; Health=$health; Regen=$regen } }
+}
+
+# Reverse the character order so file order cannot accidentally pass the rotation check.
+function New-Rotation($names, $characters) {
+    $text = "Name=Practice$lf" + "Timelimit=54.00$lf" + "Timescale=0.90$lf" + "AddedBots=Shuffle.rot$lf" +
+        "[Bot Rotation Profile]$lf" + "Name=Shuffle$lf" + "ProfileNames=$($names -join ';')$lf"
+    for ($i = $names.Count - 1; $i -ge 0; $i--) {
+        $text += "[Bot Profile]$lf" + "Name=$($names[$i])$lf" + "CharacterProfile=$($characters[$i])$lf"
+    }
+    foreach ($charName in ($characters | Select-Object -Unique | Sort-Object -Descending)) {
+        $text += "[Character Profile]$lf" + "Name=$charName$lf" + "MainBBRadius=40$lf" + "MainBBHeight=200$lf" +
+            "MaxSpeed=1500$lf" + "Gravity=100$lf" + "Acceleration=16000$lf" + "MaxHealth=50$lf"
+        if ($charName -like '*blink*') { $text += "AbilityProfileNames=;Blink.abilmov;;Blink.abilwep;$lf" }
+    }
+    $text + "[Movement Ability Profile]$lf" + "Name=Blink$lf" + "MainVelocity=15000.0$lf" + "UpVelocity=250.0$lf" +
+        "[Map Data]$lf" + '{"geometry":[]}'
+}
+
+$identity = [ScenarioTweaker.Change]::new()
+$vgsBots = 'VGS Close Long','VGS Far Fast','VGS Close Fast','VGS Far Long'
+$plazaBots = 'fast strafes blink','long strafe ufo blink','air1_UFO','ufo slow','air1F_far_long','air1F_close_long'
+$vgsText = New-Rotation $vgsBots @('VGS close long','VGS Far Fast','VGS Close Fast','VGS Far Long')
+$plazaText = New-Rotation $plazaBots @('air1_UFO blink','air1_UFO blink fast','air1_UFO','air ufo nonF','air1_fast','air1_fast')
+
+function Assert-Vgs($s, $original) {
+    $bots = $s.Targets
+    Assert-That (($bots.BotName -join ';') -ceq ($vgsBots -join ';') -and $bots[0].Name -ceq 'VGS close long') "$($s.Name) VGS rotation and original display name"
+    $edits = [ScenarioTweaker.TargetEdit[]]@((New-BotEdit $bots[0] -size 1.5), (New-BotEdit $bots[1] -speed 1.2))
+    $name = $s.SuggestName($identity, $edits)
+    $bytes = $s.Build($name, $identity, $edits)
+    $again = [ScenarioTweaker.Scenario]::new($bytes)
+    $copy = $latin.GetString($bytes)
+    $summary = 'VGS Close Long 50% Bigger, VGS Far Fast 20% Faster'
+    Assert-That ($name -ceq "$($s.Name) - $summary" -and $again.Description.Contains("$summary (Edited copy of ") -and
+        $again.MadeByTweaker -and $again.Name -ceq $name) 'VGS name, both edits and final credit'
+    Assert-MapData $original $copy $identity $s.Name
+    $first = $again.Targets[0]; $second = $again.Targets[1]
+    Assert-That ($first.Radius -eq 1.5 * $bots[0].Radius -and $first.Height -eq 1.5 * $bots[0].Height -and $first.Speed -eq $bots[0].Speed -and
+        $second.Speed -eq 1.2 * $bots[1].Speed -and $second.Radius -eq $bots[1].Radius -and $second.Height -eq $bots[1].Height) 'VGS bot 1 size only and bot 2 speed only'
+    foreach ($k in 'Gravity','Acceleration') {
+        $factor = if ($k -eq 'Gravity') { 1.44 } else { 1.2 }
+        $old = [double](Get-Setting (Get-Profile $original Character $second.CharacterName) $k)
+        $new = [double](Get-Setting (Get-Profile $copy Character $second.CharacterName) $k)
+        Assert-That ($old -gt 0 -and $new -eq $old * $factor) "VGS scales $k"
+    }
+    foreach ($i in 2,3) {
+        $a = $bots[$i]; $b = $again.Targets[$i]
+        Assert-That ($original.Substring($a.Start,$a.Length).Equals($copy.Substring($b.Start,$b.Length)) -and
+            (Get-Profile $original Bot $a.BotName).Equals((Get-Profile $copy Bot $b.BotName))) "VGS unchanged bot and character $i"
+    }
+    Write-Output "Checked VGS rotation, independent size and speed, bytes, map and credit on $($s.Name)"
+}
+
+function Assert-Plaza($s, $original, $far, $close) {
+    $bots = $s.Targets
+    $a = $bots | Where-Object BotName -eq $far
+    $b = $bots | Where-Object BotName -eq $close
+    Assert-That ($a.Name -ceq $far -and $b.Name -ceq $close -and $a.Start -eq $b.Start -and $a.CharacterName -ceq 'air1_fast') 'two independent rows share one original profile'
+    $edits = [ScenarioTweaker.TargetEdit[]]@((New-BotEdit $a -size 1.5))
+    Assert-That ($s.SuggestName($identity, $edits).Contains("$far 50% Bigger")) 'single changed bot gets a specific name'
+    foreach ($rate in 1,1.2) {
+        if ($rate -ne 1) { $edits += New-BotEdit $b -speed $rate }
+        $bytes = $s.Build('Independent', $identity, [ScenarioTweaker.TargetEdit[]]$edits)
+        $copy = $latin.GetString($bytes)
+        Assert-MapData $original $copy $identity $s.Name
+        $again = [ScenarioTweaker.Scenario]::new($bytes)
+        $left = $again.Targets | Where-Object BotName -eq $far
+        $right = $again.Targets | Where-Object BotName -eq $close
+        Assert-That (($again.Targets.BotName -join ';') -ceq ($bots.BotName -join ';') -and $left.CharacterName -ne $right.CharacterName -and
+            $left.Radius -eq 1.5 * $a.Radius -and $left.Speed -eq $a.Speed -and $right.Radius -eq $b.Radius -and
+            $right.Speed -eq $b.Speed * $rate -and [regex]::Matches($copy,'(?m)^\[Character Profile\]').Count -eq
+            1 + [regex]::Matches($original,'(?m)^\[Character Profile\]').Count) "$far and $close reload independently at speed $rate"
+        if ($rate -eq 1) {
+            Assert-That ($right.CharacterName -ceq 'air1_fast' -and (Get-Setting (Get-Profile $copy Bot $far) CharacterProfile) -ceq $left.CharacterName -and
+                (Get-Profile $copy Character air1_fast).Equals((Get-Profile $original Character air1_fast))) 'omitted sibling retains exact original character'
+            foreach ($bot in $bots | Where-Object BotName -ne $far) {
+                Assert-That ((Get-Profile $copy Bot $bot.BotName).Equals((Get-Profile $original Bot $bot.BotName))) "unchanged binding for $($bot.BotName)"
+            }
+        }
+    }
+    $uniform = [ScenarioTweaker.Change]@{ Speed=1.2 }
+    $allEdits = [ScenarioTweaker.TargetEdit[]]@($bots | ForEach-Object { New-BotEdit $_ -speed 1.2 })
+    $plain = $latin.GetString($s.Build('Uniform', $identity, $allEdits))
+    Assert-That ($s.SuggestName($identity,$allEdits) -ceq $s.SuggestName($uniform) -and
+        $plain.Equals($latin.GetString($s.Build('Uniform',$uniform,$bots))) -and
+        [regex]::Matches($original,'(?m)^\[').Count -eq [regex]::Matches($plain,'(?m)^\[').Count) 'uniform edits keep original API and section count'
+    if ($bots.Count -eq 6) {
+        Assert-That (($bots.BotName -join ';') -ceq ($plazaBots -join ';')) 'six bots in exact rotation order'
+        $single = [ScenarioTweaker.TargetEdit[]]@((New-BotEdit $bots[0] -speed 1.2))
+        $copy = $latin.GetString($s.Build('Blink test',$identity,$single))
+        Assert-MapData $original $copy $identity $s.Name
+        $old = Get-Setting (Get-Profile $original Character $bots[0].CharacterName) AbilityProfileNames
+        $slots = Get-Setting (Get-Profile $copy Character $bots[0].CharacterName) AbilityProfileNames
+        Assert-That ($slots -ceq $old.Replace('Blink.abilmov','Blink 2.abilmov') -and
+            (Get-Profile $copy Character $bots[1].CharacterName).Equals((Get-Profile $original Character $bots[1].CharacterName))) 'only the first Blink slot changes, preserving other abilities and separators'
+        Assert-Settings (Get-Profile $copy 'Movement Ability' Blink) @{ MainVelocity='15000.0' } 'original Blink'
+        Assert-Settings (Get-Profile $copy 'Movement Ability' 'Blink 2') @{ MainVelocity='18000.0' } 'cloned Blink'
+        Assert-Settings (Get-Profile $plain 'Movement Ability' Blink) @{ MainVelocity='18000.0' } 'uniform Blink'
+    }
+    Write-Output "Checked $($bots.Count) bots, split and uniform edits on $($s.Name)"
+}
+
+Assert-Vgs (Read-PracticeText $vgsText) $vgsText
+Assert-Plaza (Read-PracticeText $plazaText) $plazaText 'air1F_far_long' 'air1F_close_long'
+$long = Read-PracticeText ($vgsText.Replace('Practice', ('Long title ' * 10).Trim()))
+$custom = [ScenarioTweaker.TargetEdit[]]@((New-BotEdit $long.Targets[0] -size 1.5), (New-BotEdit $long.Targets[1] -speed 1.2))
+$suggested = $long.SuggestName($identity,$custom)
+Assert-That ($suggested.Length -le 100 -and $suggested -cmatch '^(Long title )+(Long )?Custom \(2 bots\)$') 'long title falls back at word boundaries'
+$withPlayer = "PlayerProfile=air1_fast$lf" + $plazaText.Replace("Name=air1_fast$lf","Name=air1_fast$lf" + "AbilityProfileNames=Blink.abilmov;;$lf")
+$players = Read-PracticeText $withPlayer
+$edits = [ScenarioTweaker.TargetEdit[]]@((New-BotEdit $players.Targets[4] -speed 1.2), (New-BotEdit $players.Targets[5] -speed 0.8))
+$copy = $latin.GetString($players.Build('Split twice',$identity,$edits))
+Assert-MapData $withPlayer $copy $identity 'shared player and two speeds'
+Assert-That ((Get-Profile $withPlayer Character air1_fast).Equals((Get-Profile $copy Character air1_fast))) 'player character unchanged'
+foreach ($i in 4,5) {
+    $charName = Get-Setting (Get-Profile $copy Bot $players.Targets[$i].BotName) CharacterProfile
+    $ability = (Get-Setting (Get-Profile $copy Character $charName) AbilityProfileNames).Split('.')[0]
+    $rate = $edits[$i-4].Change.Speed
+    $dash = Get-Profile $copy 'Movement Ability' $ability
+    Assert-That ($ability -ne 'Blink' -and [double](Get-Setting $dash MainVelocity) -eq 15000 * $rate -and
+        [double](Get-Setting $dash UpVelocity) -eq 250 * $rate) "player-safe character and ability at speed $rate"
+}
+$duoText = "AddedBots=Ball.bot;Twin.bot$lf" + $sample + "$lf[Bot Profile]$lf" + "Name=Twin$lf" + "CharacterProfile=Dot$lf[Map Data]$lf{}"
+$duo = Read-PracticeText $duoText
+$edits = [ScenarioTweaker.TargetEdit[]]@((New-BotEdit $duo.Targets[0] -size 1.5), (New-BotEdit $duo.Targets[1] -speed 1.2 -health 2 -regen 0.5))
+$stacked = [ScenarioTweaker.Change]@{ Vbr=$true; NeverMiss=$true; Pressure=$true }
+$bytes = $duo.Build('Stacked',$stacked,$edits)
+$copy = $latin.GetString($bytes)
+$again = [ScenarioTweaker.Scenario]::new($bytes)
+Assert-MapData $duoText $copy $stacked 'per-bot static modes'
+Assert-Settings (Get-Profile $copy Weapon NeverMiss) @{ Radius='1000000.0' } 'per-bot Never Miss'
+Assert-That ($again.AlreadyNeverMiss -and $again.AlreadyPressure -and $again.AlreadyVbr -and
+    $again.Targets[0].Radius -eq 27 -and $again.Targets[0].Speed -eq 105 -and
+    $again.Targets[1].Radius -eq 18 -and $again.Targets[1].Speed -eq 126 -and
+    $again.Targets[1].Health -eq 2 -and $again.Targets[1].Regen -eq 1) 'split profiles retain individual VBR, size, HP and regen with Pressure and Never Miss'
+foreach ($bot in $again.Targets) { Assert-Hitbox (Get-Profile $copy Character $bot.CharacterName) $bot.Name }
+$stacked.Shrink = $true
+$copy = $latin.GetString($duo.Build('Both sequences',$stacked,$edits))
+$slots = (Get-Setting $copy AddedBots).Split(';')
+Assert-That ($slots.Count -eq 2 -and $slots[0] -ne $slots[1] -and
+    $duoText.Substring($mapHeader.Match($duoText).Index).Equals($copy.Substring($mapHeader.Match($copy).Index))) 'separate Shrink rotations precede the original map'
+foreach ($i in 0,1) {
+    $rotation = Get-Profile $copy 'Bot Rotation' ($slots[$i] -replace '\.rot$','')
+    $steps = (Get-Setting $rotation ProfileNames).Split(';')
+    $step = Get-Profile $copy Bot $steps[3]
+    $char = Get-Profile $copy Character (Get-Setting $step CharacterProfile)
+    Assert-That ($steps.Count -eq 10 -and [double](Get-Setting $char MainBBRadius) -eq $again.Targets[$i].Radius -and
+        [double](Get-Setting $char MaxSpeed) -eq $again.Targets[$i].Speed -and [double](Get-Setting $char MaxHealth) -eq $again.Targets[$i].Health) "Shrink keeps final stats for bot $i"
+    Assert-Hitbox $char "Shrink step bot $i"
+}
+Write-Output 'Checked shared player, independent movement abilities, per-bot VBR, Pressure, Never Miss and Shrink rotations'
+
 # A broken older copy may point at a weapon appended inside the map payload.
 $broken = Read-PracticeText ($sample.Replace('BB Gun;;;;;;;','NeverMiss') + "`n[Map Data]`n{}`n[Weapon Profile]`nName=NeverMiss`nDamagePerShot=9")
 Assert-That (!$broken.IsStaticClicking -and $broken.Damage -eq 0) 'profile lookup stops at [Map Data] even in an older damaged copy'
@@ -1650,6 +1807,9 @@ foreach ($item in $list) {
 
     $same = $latin.GetString($s.Build('X', (New-Object ScenarioTweaker.Change), $picked)) -split "`n"
     switch ($s.Name) {
+        'Aimerz+ VGS Easy S1' { Assert-Vgs $s $original }
+        'Ground Plaza Sparky v3 Easy' { Assert-Plaza $s $original 'air1F_far_long' 'air1F_close_long' }
+        'Ground Plaza Voltaic Easy' { Assert-Plaza $s $original 'air1F_far_short' 'air1F_close_short' }
         'VT 1w3ts Intermediate S5' { Assert-That ($s.CanNeverMiss -and $s.IsStaticClicking -and !$s.AlreadyNeverMiss) 'real VT static clicking' }
         '1wall6targets TE NeverMiss' { Assert-That ($s.AlreadyNeverMiss -and $s.IsStaticClicking) 'real NeverMiss static clicking' }
         'Smoothsphere' { Assert-That (!$s.IsStaticClicking -and !$s.CanNeverMiss) 'moving real Smoothsphere' }
@@ -1748,7 +1908,7 @@ foreach ($item in $list) {
         for ($i = 0; $i -lt $c0.Count; $i++) {
             $get = { param($b, $k) $m = [regex]::Match($b, "(?m)^$k=(-?[\d.]+)"); if ($m.Success) { [double]::Parse($m.Groups[1].Value, $inv) } else { 0 } }
             $name = [regex]::Match($c0[$i].Value, '(?m)^Name=([^\r\n]*)').Groups[1].Value.Trim()
-            $on = [bool]@($picked | Where-Object { $latin.GetString([Text.Encoding]::UTF8.GetBytes($_.Name)) -eq $name -or $_.Name -eq $name })
+            $on = [bool]@($picked | Where-Object CharacterName -eq $name)
             foreach ($k in 'JumpVelocity', 'JumpVelocityMin', 'JumpVelocityMax', 'FlightVelocityUp', 'Gravity') {
                 $f = 1; if ($on) { $f = 0.8; if ($k -eq 'Gravity') { $f = 0.64 } }
                 $bounces++
@@ -1765,10 +1925,10 @@ foreach ($item in $list) {
         # The player keeps the old character; only the bots' new one changes.
         $split++
         foreach ($a in $shared) {
-            $b = @($back.Targets | Where-Object { $_.Name -like "$($a.Name) Target*" })
+            $b = @($back.Targets | Where-Object { $_.CharacterName -like "$($a.CharacterName) Target*" -and $_.BotName -ceq $a.BotName })
             Assert-That ($b.Count -eq 1 -and -not $b[0].SharedWithPlayer -and $b[0].Selected) "$($s.Name): bots moved to their own character"
             Assert-That ([Math]::Abs($b[0].Radius - $a.Radius * 1.5) -lt 0.001 -and [Math]::Abs($b[0].Speed - $a.Speed * 0.8) -lt 0.001) "$($s.Name): bots' numbers"
-            Assert-That (-not @($back.Targets | Where-Object Name -eq $a.Name)) "$($s.Name): no bot still uses the player's character"
+            Assert-That (-not @($back.Targets | Where-Object CharacterName -eq $a.CharacterName)) "$($s.Name): no bot still uses the player's character"
         }
         $gone = @(Compare-Object $same $new | Where-Object { $_.SideIndicator -eq '<=' -and $_.InputObject -notmatch '^CharacterProfile=' })
         if ($shared.Count -eq $picked.Count) { Assert-That ($gone.Count -eq 0) "$($s.Name): player's own numbers unchanged" }

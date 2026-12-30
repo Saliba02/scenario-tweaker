@@ -1058,6 +1058,129 @@ $modeCover = Join-Path $tmp 'modes.png'
 $drawCover.Invoke($modeCover, "$staticName 15% Smaller VBR Never Miss")
 [IO.File]::Copy($modeCover, (Join-Path $Shots '37-static-modes-cover.png'), $true)
 
+# Use installed map bytes in the temporary library when available. All saves stay in that library.
+$vgs = 'Aimerz+ VGS Easy S1'
+$plaza = 'Ground Plaza Sparky v3 Easy'
+$installed = [ScenarioTweaker.Library]::Find()
+$real = if ($installed) { $installed.List() }
+foreach ($scenario in $vgs,$plaza) {
+    $file = $real | Where-Object Name -eq $scenario | Select-Object -First 1
+    if ($file) { [IO.File]::Copy($file.Path, (Join-Path $lib.WorkshopFolder "$scenario.sce")) }
+    elseif ($scenario -eq $vgs) { Add-PracticeScenario $scenario -targets 4 }
+    else { Add-PracticeScenario $scenario -targets 6 }
+}
+$search.Text = $vgs
+Press ($w.FindName('Refresh'))
+Wait-For { $list.Items.Count -eq 1 -and $list.Items[0].Name -eq $vgs } 10
+Open-Local $vgs
+$items = $w.FindName('TargetsList')
+$scope = $w.FindName('AllBotsButton')
+$resetBot = $w.FindName('ResetBot')
+$sizeBox = $w.FindName('SizeBox'); $speedBox = $w.FindName('SpeedBox')
+function Bot-Check($i) {
+    [Windows.Media.VisualTreeHelper]::GetChild($items.ItemContainerGenerator.ContainerFromIndex($i), 0)
+}
+function Pick-Bot($i) { Press (Bot-Check $i).Content; Wait-Ui 100 }
+function Assert-BotLayout($width, $height, $n) {
+    $w.UpdateLayout()
+    $scroll = $items.Parent
+    Assert-That ($w.ActualWidth -eq $width -and $w.ActualHeight -eq $height -and $items.Items.Count -eq $n -and
+        $scroll -is [Windows.Controls.ScrollViewer] -and $scroll.ExtentHeight -le $scroll.ViewportHeight -and
+        $editor.RowDefinitions[6].Offset + 40 -eq $editor.ActualHeight -and $w.FindName('After').ActualHeight -gt 16 -and
+        $w.FindName('AfterLabel').TranslatePoint([Windows.Point]::new(0,0), $w.FindName('Dithered')).X +
+        $w.FindName('AfterLabel').ActualWidth -le 0) "$width x $height fits all $n bots, preview headings, ruler and reset"
+}
+$w.Width = 1120; $w.Height = 820; Wait-Ui 350
+$original = [ScenarioTweaker.Scenario]::Load($w.Tag)
+Assert-That ($scope.IsChecked -and !$resetBot.IsVisible -and !$create.IsEnabled -and !$miss.IsEnabled) 'starts in All bots with no stale edits'
+Pick-Bot 0
+$sizeBox.Text = '150'; Wait-Ui 200
+Assert-That (!$scope.IsChecked -and $items.Items[0].Editing -and $resetBot.IsVisible -and
+    $w.FindName('BeforeLabel').Text.EndsWith($items.Items[0].Name) -and $w.FindName('AfterLabel').Text.EndsWith($items.Items[0].Name) -and
+    $items.Items[0].Badge -ceq '+50% size' -and [double]$afterInfo.Content.Size -eq 1.5 * [double]$beforeInfo.Content.Size -and
+    [Math]::Abs($w.FindName('BallAfter').Width / $w.FindName('BallBefore').Width - 1.5) -lt 0.001) 'first bot alone grows in the facts, badge and animated preview'
+Pick-Bot 1
+Assert-That ($create.IsEnabled -and !$resetBot.IsVisible -and $sizeBox.Text -eq '100' -and !$items.Items[0].Editing -and
+    $afterInfo.Content.Size -eq $beforeInfo.Content.Size -and $w.FindName('AfterLabel').Text.EndsWith($items.Items[1].Name)) 'an unchanged second bot keeps Create available'
+$w.FindName('SpeedSlider').Value = 120; Wait-Ui 450
+Assert-That ($speedBox.Text -eq '120' -and $items.Items[1].Badge -ceq '+20% spd' -and
+    [double]$afterInfo.Content.Speed -eq 1.2 * [double]$beforeInfo.Content.Speed -and $name.Text.Contains($items.Items[0].Name) -and
+    $name.Text.Contains($items.Items[1].Name)) 'second bot alone moves faster and both names appear'
+Assert-BotLayout 1120 820 4
+Save-Shot '38-vgs-bots'
+$drawCover.Invoke((Join-Path $tmp 'vgs.png'), $name.Text)
+[IO.File]::Copy((Join-Path $tmp 'vgs.png'), (Join-Path $Shots '41-vgs-cover.png'), $true)
+Press $scope; Wait-Ui 350
+Assert-That ($scope.IsChecked -and !$resetBot.IsVisible -and $sizeBox.Tag -eq 'Mixed' -and !$sizeBox.Text -and
+    $speedBox.Tag -eq 'Mixed' -and !$speedBox.Text -and $create.IsEnabled -and $w.FindName('AfterLabel').Text -eq 'Your copy') 'Mixed size and speed are valid in All bots'
+Save-Shot '39-vgs-mixed'
+Pick-Bot 0
+Press $resetBot; Wait-Ui 100
+Assert-That (!$items.Items[0].Badge -and $sizeBox.Text -eq '100' -and !$resetBot.IsVisible -and
+    $items.Items[1].Badge -eq '+20% spd' -and $create.IsEnabled) 'Reset bot leaves the other bot and Create intact'
+$sizeBox.Text = '150'; Press $scope
+$path = Join-Path $lib.ScenarioFolder ($name.Text + '.sce')
+Press $create
+$both = [ScenarioTweaker.Scenario]::Load($path)
+foreach ($i in 0..3) {
+    $factor = if ($i -eq 0) { 1.5 } else { 1 }
+    $rate = if ($i -eq 1) { 1.2 } else { 1 }
+    Assert-That ($both.MadeByTweaker -and $both.Targets[$i].BotName -eq $original.Targets[$i].BotName -and
+        [Math]::Abs($both.Targets[$i].Radius - $original.Targets[$i].Radius * $factor) -lt 0.001 -and
+        $both.Targets[$i].Speed -eq $original.Targets[$i].Speed * $rate) "created copy reloads bot $i independently"
+}
+$sizeBox.Text = '125'
+$w.FindName('SpeedSlider').Value = 110
+Assert-That (!$sizeBox.Tag -and !$speedBox.Tag -and @($items.Items | Where-Object Badge -like '+25% size*+10% spd').Count -eq 4) 'typing and sliding overwrite each mixed field'
+Press ($w.FindName('Reset'))
+$w.Width = 1100; $w.Height = 760
+Open-Local $plaza
+Pick-Bot 0
+$speedBox.Text = '120'
+Tick HealthChips 150; Tick HealthChips 200
+Assert-That ($hp.IsChecked -and @($w.FindName('HealthChips').Children | Where-Object IsChecked).Count -eq 1) 'one HP chip at a time for a single bot'
+$w.FindName('HealthOther').Text = '175'
+Assert-That (!$hp.IsChecked -and $items.Items[0].Badge.Contains('175% HP')) 'typing HP replaces the chip'
+Tick HealthChips 150; Tick HealthChips 150
+Tick RegenChips 50; Tick RegenChips 80
+Assert-That (!$w.FindName('HealthOther').Text -and !$items.Items[0].Badge.Contains('HP') -and !$rg.IsChecked -and
+    $afterInfo.Content.Heals -eq '80% a second') 'clicking again restores original HP and regen uses one chip'
+Tick RegenChips 80
+Pick-Bot 1; $sizeBox.Text = '85'
+Pick-Bot 2; Tick HealthChips 150
+Pick-Bot 3; Tick RegenChips 50
+Pick-Bot 4; $sizeBox.Text = '150'
+Pick-Bot 5; $speedBox.Text = '110'; Wait-Ui 350
+Assert-BotLayout 1100 760 6
+Assert-That (@($items.Items | Where-Object Badge).Count -eq 6) 'six bot badges visible at minimum size'
+Save-Shot '40-plaza-bots'
+Press $scope
+$name.Text = 'Plaza custom'
+Press $create
+$one = [ScenarioTweaker.Scenario]::Load((Join-Path $lib.ScenarioFolder 'Plaza custom.sce'))
+Assert-That ($one.Targets[2].Health -eq $items.Items[2].Target.Health * 1.5 -and $one.Targets[3].Regen -eq $items.Items[3].Target.Health * 0.5 -and
+    $one.Targets[4].Radius -eq $items.Items[4].Target.Radius * 1.5 -and
+    $one.Targets[5].Speed -eq [Math]::Round($items.Items[5].Target.Speed * 1.1, 5)) 'no batch chips keeps independent HP, regen, size and speed'
+Tick HealthChips 50; Tick HealthChips 200; Tick RegenChips 30
+Pick-Bot 2
+Assert-That ($items.Items[2].Badge -eq '150% HP' -and !$hp.IsChecked) 'batch choices leave individual values intact'
+Press $scope
+Assert-That ($create.Content -eq 'Create 2 copies') 'All bots restores the batch'
+Press $create
+foreach ($percent in 50,200) {
+    $batch = [ScenarioTweaker.Scenario]::Load((Join-Path $lib.ScenarioFolder "Plaza custom $percent% HP 30% Regen.sce"))
+    foreach ($i in 0..5) {
+        $t = $batch.Targets[$i]
+        Assert-That ($t.Health -eq $items.Items[$i].Target.Health * $percent / 100 -and $t.Regen -eq $t.Health * 0.3 -and
+            $t.Speed -eq $one.Targets[$i].Speed -and $t.Radius -eq $one.Targets[$i].Radius) "batch $percent% HP keeps bot $i size and speed"
+    }
+}
+Pick-Bot 4; Press ($w.FindName('Reset'))
+Assert-That ($scope.IsChecked -and !$create.IsEnabled -and !$hp.IsChecked -and !($items.Items | Where-Object Badge)) 'Reset all clears every bot and batch'
+$check = Bot-Check 0; $check.IsChecked = $false; Press $check
+$sizeBox.Text = '130'
+Assert-That (!$items.Items[0].Badge -and @($items.Items | Where-Object Badge -eq '+30% size').Count -eq 5) 'All bots only changes checked rows'
+
 # Closing the window ends a running Steam worker, so Steam never keeps counting KovaaK's as open.
 $progress = [Collections.Concurrent.ConcurrentQueue[string]]::new()
 $pending = [Background]::Upload([ScenarioTweaker.WorkshopUpload]::new((New-TestWorker 'hang')), $lib, $extra, $progress)
