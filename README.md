@@ -2,6 +2,12 @@
 
 A standalone Windows app for making edited copies of KovaaK's scenarios and uploading them to Steam Workshop.
 
+## Download
+
+Download the latest `Scenario Tweaker.exe` from [GitHub Releases](https://github.com/Saliba02/scenario-tweaker/releases/latest) and run it directly — nothing to install.
+
+Online downloads and Workshop uploads require Steam running with KovaaK's on your account.
+
 ## Features
 
 - **Size, speed, health (HP) & regen** — Scale target size and full movement speed (sideways movement, bounces, flight, dashes, and matching gravity), or pick several HP and regen values to generate one copy of every combination.
