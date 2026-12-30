@@ -418,6 +418,9 @@ namespace ScenarioTweaker
             if (control == guideCard || guideCard.IsAncestorOf(control) ||
                 control == guideButton || guideButton.IsAncestorOf(control)) return true;
             if (guideHole.Rect.IsEmpty || !main.IsAncestorOf(control)) return false;
+            // A row can sit past the edge of its scrolling list, so measure the outermost list instead.
+            for (DependencyObject parent = control; parent != main; parent = VisualTreeHelper.GetParent(parent))
+                if (parent is ScrollViewer) control = (ScrollViewer)parent;
             var bounds = control.TransformToAncestor(main).TransformBounds(new Rect(control.RenderSize));
             // The one-pixel outer frame also clips edge-to-edge controls like Search.
             bounds.Intersect(GuideInterior());

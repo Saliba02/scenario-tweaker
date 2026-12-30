@@ -1379,14 +1379,37 @@ Press $guide; Press $ticks[5]; Press-Key Right
 Assert-That (!$overlay.IsVisible) 'Right on step 6 finishes the tour'
 $w.Close()
 
-# Let WPF promote preview events to normal key events and run its command and navigation handlers.
-function Send-GuideKey([Windows.Input.Key]$code, $source = [Windows.Input.Keyboard]::FocusedElement) {
-    foreach ($event in [Windows.Input.Keyboard]::PreviewKeyDownEvent, [Windows.Input.Keyboard]::PreviewKeyUpEvent) {
-        $key = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($w), [Environment]::TickCount, $code)
-        $key.RoutedEvent = $event
-        $key.Source = $source
-        $null = [Windows.Input.InputManager]::Current.ProcessInput($key)
+Add-TestCode @'
+using System.Runtime.InteropServices;
+
+public static class TestModifiers
+{
+    [DllImport("user32.dll")] static extern bool GetKeyboardState(byte[] keys);
+    [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] keys);
+
+    // Changes this thread's own key table only, so a key held on the real keyboard cannot turn Tab into Shift+Tab.
+    public static void Set(bool shift)
+    {
+        var keys = new byte[256];
+        GetKeyboardState(keys);
+        foreach (int key in new[] { 0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5 }) keys[key] = 0;
+        if (shift) keys[0x10] = keys[0xA0] = 0x80;
+        SetKeyboardState(keys);
     }
+}
+'@
+# Let WPF promote preview events to normal key events and run its command and navigation handlers.
+function Send-GuideKey([Windows.Input.Key]$code, $source = [Windows.Input.Keyboard]::FocusedElement, [switch]$Shift) {
+    [TestModifiers]::Set($Shift)
+    try {
+        foreach ($event in [Windows.Input.Keyboard]::PreviewKeyDownEvent, [Windows.Input.Keyboard]::PreviewKeyUpEvent) {
+            $key = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($w), [Environment]::TickCount, $code)
+            $key.RoutedEvent = $event
+            $key.Source = $source
+            $null = [Windows.Input.InputManager]::Current.ProcessInput($key)
+        }
+    }
+    finally { [TestModifiers]::Set($false) }
 }
 function Test-GuideFocus($zone) {
     if ($card.IsKeyboardFocusWithin) { return $true }
@@ -1498,6 +1521,99 @@ foreach ($step in 4,5) {
     if ($step -eq 4) { Assert-That ($upload.IsEnabled -and $upload.ToolTip -ceq $savedName) 'leaving the demo restores Upload for the unchanged copy' }
     else { Assert-That (!$upload.IsEnabled) 'the demo never restores Upload for a replaced copy' }
 }
+$w.Close()
+
+# A list scrolls inside the lit area, so rows past its edges still belong to it.
+function Send-GuideClick($row) {
+    $view = Bounds-Of $scroller; $box = Bounds-Of $row
+    $hit = $w.Content.InputHitTest([Windows.Point]::new($box.Left + 60, ([Math]::Max($box.Top, $view.Top) + [Math]::Min($box.Bottom, $view.Bottom)) / 2))
+    Assert-That ($row.IsAncestorOf($hit)) 'the visible part of the row takes mouse clicks'
+    [TestModifiers]::Set($false)
+    foreach ($event in 'PreviewMouseDownEvent','MouseDownEvent','PreviewMouseUpEvent','MouseUpEvent') {
+        $click = [Windows.Input.MouseButtonEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, [Environment]::TickCount, 'Left')
+        $click.RoutedEvent = [Windows.Input.Mouse]::$event
+        $hit.RaiseEvent($click)
+    }
+    $null = [Windows.Input.Mouse]::Capture($null)
+    $w.UpdateLayout()
+}
+function Walk-Bots($key, $steps, [switch]$Shift) {
+    $script:reached = @{}; $script:escaped = @(); $script:hidden = @()
+    foreach ($i in 1..$steps) {
+        Send-GuideKey $key -Shift:$Shift
+        $w.UpdateLayout()
+        $focus = [Windows.Input.Keyboard]::FocusedElement
+        if (!$focus -or !$w.FindName('TargetsPanel').IsAncestorOf($focus)) { $script:escaped += "$focus"; break }
+        if ($items.Items.Contains($focus.DataContext)) {
+            $script:reached[$focus.DataContext.Name] = $true
+            if (!(Bounds-Of $botScroller).Contains((Bounds-Of $focus))) { $script:hidden += $focus.DataContext.Name }
+        }
+    }
+}
+function Assert-WalkedBots($what) {
+    Assert-That ($reached.Count -eq 12 -and !$escaped -and !$hidden) "$what reaches and shows all 12 bots without leaving the lit panel ($($reached.Count) reached, $($escaped.Count) escaped, $($hidden.Count) out of view)"
+}
+$lib = [ScenarioTweaker.Library]::new((Join-Path $tmp 'tour-scroll'))
+$null = New-Item -ItemType Directory -Force $lib.ScenarioFolder, $lib.WorkshopFolder
+Add-PracticeScenario '12 bots' -targets 12
+foreach ($i in 1..45) { Add-PracticeScenario ('Scroll {0:00}' -f $i) }
+Open-GuideWindow
+$w.Width = 1100; $w.Height = 760
+$guide = $w.FindName('GuideButton'); $card = $w.FindName('GuideCard'); $next = $w.FindName('GuideNext')
+$ticks = $w.FindName('GuideTicks').Children; $all = $w.FindName('AllBotsButton')
+$items = $w.FindName('TargetsList'); $botScroller = $items.Parent
+Press $guide; Wait-Ui 250
+$scroller = [Windows.Media.VisualTreeHelper]::GetChild($list, 0)
+$null = [Windows.Input.Keyboard]::Focus((Row-Of $list.Items[0]))
+$inside = $true
+foreach ($i in 1..30) { Send-GuideKey Down; $w.UpdateLayout(); $inside = $inside -and $list.IsKeyboardFocusWithin }
+Assert-That ($list.Items.Count -eq 46 -and $inside -and $list.SelectedIndex -eq 30 -and (Row-Of $list.Items[30]).IsKeyboardFocused -and
+    $w.Tag -eq $list.Items[30].Path) "Down 30 times opens row 30 and keeps focus in the scenario list (row $($list.SelectedIndex))"
+foreach ($i in 1..30) { Send-GuideKey Up; $w.UpdateLayout(); $inside = $inside -and $list.IsKeyboardFocusWithin }
+Assert-That ($inside -and $list.SelectedIndex -eq 0 -and $scroller.VerticalOffset -eq 0) "Up 30 times returns to the first scenario (row $($list.SelectedIndex))"
+$view = Bounds-Of $scroller
+$partial = @(Realized | Where-Object { $box = Bounds-Of $_; $box.Top -lt $view.Bottom -and $box.Bottom -gt $view.Bottom + 1 })[0]
+Assert-That ($partial -and !$partial.IsSelected) 'the scenario list has a partly visible bottom row at 1100 x 760'
+if ($partial) {
+    $item = $partial.DataContext
+    Send-GuideClick $partial
+    Assert-That ($list.SelectedItem -eq $item -and $w.Tag -eq $item.Path -and (Row-Of $item).IsKeyboardFocused) "clicking the partly visible row opens $($item.Name)"
+}
+$list.SelectedItem = @($list.Items | Where-Object Name -eq '12 bots')[0]; Wait-Ui 300
+Press $ticks[4]; Wait-Ui 250
+Assert-That ($items.Items.Count -eq 12 -and $botScroller.ScrollableHeight -gt 0 -and !$w.FindName('GuideAction').IsVisible) 'step 5 lists 12 bots with some below the fold'
+# The list itself is one stop. Each bot is two: its checkbox and its name.
+$null = [Windows.Input.Keyboard]::Focus($all)
+Walk-Bots Tab 25; Assert-WalkedBots 'Tab'
+Assert-That (Bot-Check 11).Content.IsKeyboardFocused 'Tab ends on the last bot'
+Send-GuideKey Tab
+Assert-That $next.IsKeyboardFocused 'Tab after the last bot goes to Next, never the dimmed Reset all'
+$null = [Windows.Input.Keyboard]::Focus((Bot-Check 11).Content)
+Walk-Bots Tab 25 -Shift; Assert-WalkedBots 'Shift+Tab'
+Assert-That $all.IsKeyboardFocused 'Shift+Tab before the first bot goes to All bots'
+foreach ($column in 0,1) {
+    $null = [Windows.Input.Keyboard]::Focus((Bot-Check $column).Content); $w.UpdateLayout()
+    Walk-Bots Down 5
+    Assert-That ((Bot-Check (10+$column)).IsKeyboardFocusWithin -and !$escaped -and !$hidden) "Down reaches the last bot in column $($column+1)"
+    Walk-Bots Up 5
+    Assert-That ((Bot-Check $column).IsKeyboardFocusWithin -and !$escaped -and !$hidden) "Up returns to the first bot in column $($column+1)"
+    $null = [Windows.Input.Keyboard]::Focus((Bot-Check (10+$column)).Content); $w.UpdateLayout()
+    Send-GuideKey Down
+    Assert-That $card.IsKeyboardFocusWithin "Down after the last bot in column $($column+1) goes to the card"
+}
+# Scrolling must not light either list on another step, even for rows that are out of view.
+foreach ($step in 1..6) {
+    Press $ticks[$step-1]; Wait-Ui 100
+    foreach ($bot in 0,11) {
+        $botScroller.ScrollToTop(); $w.UpdateLayout()
+        $null = [Windows.Input.Keyboard]::Focus($next); $null = [Windows.Input.Keyboard]::Focus((Bot-Check $bot))
+        Assert-That ((Bot-Check $bot).IsKeyboardFocused -eq ($step -eq 5)) "step $step $(if ($step -eq 5) { 'allows' } else { 'blocks' }) focus on bot $($bot+1)"
+    }
+    $row = @(Realized)[0]
+    $null = [Windows.Input.Keyboard]::Focus($next); $null = [Windows.Input.Keyboard]::Focus($row)
+    Assert-That ($row.IsKeyboardFocused -eq ($step -eq 1)) "step $step $(if ($step -eq 1) { 'allows' } else { 'blocks' }) focus on a scenario"
+}
+Assert-That (![IO.Directory]::GetFiles($lib.ScenarioFolder, '*.sce')) 'scrolling through the tour saves nothing'
 $w.Close()
 
 # No matching examples, and a file in place of the preferences directory.
