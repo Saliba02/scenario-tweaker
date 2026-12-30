@@ -35,7 +35,9 @@ namespace ScenarioTweaker
                 MessageBox.Show("Something went wrong, and nothing was saved.\n\n" + e.Exception.Message, "Scenario Tweaker");
                 e.Handled = true;
             };
-            try { app.Run(new MainView(Library.Find()).Window); }
+            var guideFile = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ScenarioTweaker", "guide.txt");
+            try { app.Run(new MainView(Library.Find(), null, guideFile).Window); }
             finally { SteamWorker.StopAll(); }
             return 0;
         }
@@ -115,6 +117,23 @@ namespace ScenarioTweaker
                 ? "" : percent.ToString(CultureInfo.InvariantCulture);
             loading = false;
         }
+
+        // A demo borrows these controls, including the hidden batch behind a single bot.
+        public Action Remember()
+        {
+            var saved = batch.ToList();
+            var savedOther = batchOther;
+            var text = other.Text;
+            var ticks = Chips.Where(c => c.IsChecked == true).ToList();
+            return () => {
+                batch = saved;
+                batchOther = savedOther;
+                loading = true;
+                other.Text = text;
+                foreach (var chip in Chips) chip.IsChecked = ticks.Contains(chip);
+                loading = false;
+            };
+        }
     }
 
     class TargetRow : INotifyPropertyChanged
@@ -170,7 +189,7 @@ namespace ScenarioTweaker
         List<ScenarioInfo> all = new List<ScenarioInfo>();
         Scenario current;
         Target activeTarget;
-        readonly Dictionary<Target, Change> settings = new Dictionary<Target, Change>();
+        Dictionary<Target, Change> settings = new Dictionary<Target, Change>();
         List<TargetRow> rows;
         readonly ToggleButton allBots;
         readonly Button resetBot;
@@ -212,12 +231,20 @@ namespace ScenarioTweaker
         public MainView(Library lib) : this(lib, null) { }
 
         public MainView(Library lib, Func<string, bool> recycle)
+            : this(lib, recycle, null) { }
+
+        internal MainView(Library lib, Func<string, bool> recycle, string guideFile)
             : this(lib, recycle, new WorkshopUpload(), url => System.Diagnostics.Process.Start(url),
-                OnlineList.Search, (game, item) => SteamFetcher.Fetch(game, item.Name, OnlineList.Uploader(item.OnlineId))) { }
+                OnlineList.Search, (game, item) => SteamFetcher.Fetch(game, item.Name, OnlineList.Uploader(item.OnlineId)), guideFile) { }
 
         public MainView(Library lib, Func<string, bool> recycle, WorkshopUpload uploader, Action<string> openLink,
             Func<string, int, OnlinePage> onlineSearch, Func<string, ScenarioInfo, string> fetch)
+            : this(lib, recycle, uploader, openLink, onlineSearch, fetch, null) { }
+
+        public MainView(Library lib, Func<string, bool> recycle, WorkshopUpload uploader, Action<string> openLink,
+            Func<string, int, OnlinePage> onlineSearch, Func<string, ScenarioInfo, string> fetch, string guideFile)
         {
+            this.guideFile = guideFile;
             library = lib;
             this.recycle = recycle;
             this.uploader = uploader;
@@ -298,6 +325,7 @@ namespace ScenarioTweaker
             Window.SourceInitialized += (s, e) => Look.DarkTitleBar(Window);
             Get<Image>("RelicDagger").Source = Look.RelicDagger();
             Get<Image>("StageArt").Source = Look.RelicDagger();
+            ConnectGuide();
             areaBefore = Get<Canvas>("Before"); areaAfter = Get<Canvas>("After");
             before = new TargetStage(areaBefore, Get<Rectangle>("BallBefore"), false);
             after = new TargetStage(areaAfter, Get<Rectangle>("BallAfter"), true);
@@ -310,6 +338,293 @@ namespace ScenarioTweaker
             Window.Deactivated += (s, e) => Run(false);
             // A fetch may still be running. Never leave Steam counting KovaaK's as open.
             Window.Closed += (s, e) => { Run(false); SteamWorker.StopAll(); };
+        }
+
+        // ---- Spotlight tour ----
+
+        class GuidePage
+        {
+            public string Zone, Title, Body;
+            public GuidePage(string zone, string title, string body) { Zone = zone; Title = title; Body = body; }
+        }
+
+        static readonly GuidePage[] guidePages = {
+            new GuidePage("LibraryPane", "Library & My Tweaks",
+                "Browse the scenarios on this PC or search all of KovaaK's Online. My tweaks keeps your copies together to sort, delete and upload."),
+            new GuidePage("StagePane", "Live 1:1 Stage",
+                "The original is on the left, your copy on the right, both at true scale. Switch between Dithered and Solid anytime."),
+            new GuidePage("ControlsPane", "Size, Speed, HP & Regen",
+                "Drag a slider or type any %. Tick several HP or Regen chips to create every combination at once."),
+            new GuidePage("StaticStrip", "Static Modes",
+                "One click adds Never Miss, VBR, Pressure, Adaptive, Shrink, Pokeball or Bardpill to a static map. Timer and scoring stay untouched."),
+            new GuidePage("TargetsPanel", "Per-Bot Tweaks",
+                "Click any bot, like VGS Close Long or VGS Far Fast, to tweak it on its own. Press All bots to edit them together."),
+            new GuidePage("ActionFooter", "Safe Copy & Steam Upload",
+                "Your original is never touched. Save a copy on this PC, then upload it to Steam Workshop with a working leaderboard.")
+        };
+
+        readonly string guideFile;
+        int guideStep;
+        volatile int guideSearch;
+        bool guideStarted;
+        ScenarioInfo guideStart, guideMulti, guideStatic;
+        Action restoreDemo;
+        Grid guideOverlay, guideCard, main;
+        Border guideSpot, guideNotch;
+        Button guideButton, guideNext, guideAction;
+        readonly RectangleGeometry guideBounds = new RectangleGeometry(), guideHole = new RectangleGeometry();
+
+        void ConnectGuide()
+        {
+            main = Get<Grid>("Main");
+            guideOverlay = Get<Grid>("GuideOverlay");
+            guideCard = Get<Grid>("GuideCard");
+            guideSpot = Get<Border>("GuideSpot");
+            guideNotch = Get<Border>("GuideNotch");
+            guideButton = Get<Button>("GuideButton");
+            guideNext = Get<Button>("GuideNext");
+            guideAction = Get<Button>("GuideAction");
+            Get<Image>("GuideDagger").Source = Look.RelicDagger();
+            Get<System.Windows.Shapes.Path>("GuideScrim").Data = new CombinedGeometry(GeometryCombineMode.Exclude, guideBounds, guideHole);
+            guideButton.Click += (s, e) => { if (guideStep == 0) OpenGuide(); else CloseGuide(false); };
+            Get<Button>("GuideSkip").Click += (s, e) => CloseGuide(true);
+            Get<Button>("GuideBack").Click += (s, e) => GoToStep(guideStep - 1);
+            guideNext.Click += (s, e) => GoToStep(guideStep + 1);
+            guideAction.Click += (s, e) => TryGuideMap();
+            for (int i = 1; i <= guidePages.Length; i++)
+            {
+                int step = i;
+                var button = new Button { Style = (Style)Window.FindResource("GuideTick"), Content = i.ToString("00") };
+                System.Windows.Automation.AutomationProperties.SetName(button, "Step " + i + ": " + guidePages[i - 1].Title);
+                button.Click += (s, e) => GoToStep(step);
+                Get<Panel>("GuideTicks").Children.Add(button);
+            }
+            Window.PreviewKeyDown += (s, e) => {
+                if (guideStep == 0) return;
+                if (e.Key == Key.Escape) CloseGuide(true);
+                else if (e.OriginalSource is TextBox || Keyboard.FocusedElement is TextBox) return;
+                else if (e.Key == Key.Right) GoToStep(guideStep + 1);
+                else if (e.Key == Key.Left) GoToStep(guideStep - 1);
+                else return;
+                e.Handled = true;
+            };
+            Get<Border>("TargetsPanel").IsVisibleChanged += (s, e) => RefreshGuide();
+            main.SizeChanged += (s, e) => PlaceGuide();
+            Window.Closed += (s, e) => { guideSearch++; };
+        }
+
+        void OpenGuide()
+        {
+            if (uploading || !main.IsEnabled || Get<Grid>("UploadDialog").IsVisible || Get<Grid>("DeleteDialog").IsVisible) return;
+            guideStarted = true;
+            create.IsDefault = false;
+            guideOverlay.Visibility = Visibility.Visible;
+            Get<Grid>("Editor").LayoutUpdated += GuideLayoutUpdated;
+            GoToStep(1);
+            FindGuideMaps();
+        }
+
+        void CloseGuide(bool seen)
+        {
+            if (guideStep == 0) return;
+            EndDemo();
+            guideStep = 0;
+            guideSearch++;
+            Get<Grid>("Editor").LayoutUpdated -= GuideLayoutUpdated;
+            guideOverlay.Visibility = Visibility.Collapsed;
+            create.IsDefault = true;
+            guideButton.Focus();
+            if (!seen || guideFile == null) return;
+            try
+            {
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(guideFile));
+                File.WriteAllText(guideFile, "seen=1");
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        // The list has only names and paths. Publish each match as soon as it's available:
+        // a library without static maps shouldn't delay opening a multi-bot editor.
+        async void FindGuideMaps()
+        {
+            int mine = ++guideSearch;
+            guideStart = guideMulti = guideStatic = null;
+            if (all.Count == 0) return;
+            var items = all.ToArray();
+            var dispatcher = Window.Dispatcher;
+            await Task.Run(async () => {
+                bool multi = false, stationary = false;
+                foreach (var item in items.OrderByDescending(x => x.Name == "Aimerz+ VGS Easy S1"))
+                {
+                    if (mine != guideSearch) return;
+                    Scenario map;
+                    try { map = Scenario.Load(item.Path); }
+                    catch (IOException) { continue; }
+                    catch (InvalidDataException) { continue; }
+                    catch (UnauthorizedAccessException) { continue; }
+                    bool bots = !multi && map.Targets.Count > 1;
+                    bool modes = !stationary && map.IsStaticClicking;
+                    if (!bots && !modes) continue;
+                    multi |= bots;
+                    stationary |= modes;
+                    await dispatcher.InvokeAsync(() => {
+                        if (mine != guideSearch) return;
+                        if (bots) guideStart = guideMulti = item;
+                        if (modes) guideStatic = item;
+                        EnsureGuideEditor();
+                        RefreshGuide();
+                    });
+                    if (multi && stationary) break;
+                }
+            });
+            if (mine != guideSearch) return;
+            if (guideStart == null) guideStart = items[0];
+            EnsureGuideEditor();
+        }
+
+        void EnsureGuideEditor()
+        {
+            if (guideStep <= 1 || current != null || guideStart == null) return;
+            var item = guideStart;
+            openNumber++;
+            if (!IsOnline && list.Items.Contains(item))
+            {
+                list.SelectedItem = item;
+                list.ScrollIntoView(item);
+            }
+            else Open(item);
+        }
+
+        void GoToStep(int step)
+        {
+            if (step < 1 || step == guideStep) return;
+            if (step > guidePages.Length) { CloseGuide(true); return; }
+            EndDemo();
+            guideStep = step;
+            EnsureGuideEditor();
+            Get<System.Windows.Documents.Run>("GuideNumber").Text = step.ToString("00");
+            Get<TextBlock>("GuideTitle").Text = guidePages[step - 1].Title;
+            Get<Button>("GuideBack").IsEnabled = step > 1;
+            guideNext.Content = step == guidePages.Length ? "Start tweaking" : "Next";
+            int i = 0;
+            foreach (Button tick in Get<Panel>("GuideTicks").Children)
+                tick.Tag = ++i == step ? "active" : i < step ? "done" : null;
+            RefreshGuide();
+            guideNext.Focus();
+            motion.PopIn(guideCard);
+        }
+
+        bool MissingBots { get { return guideStep == 5 && Get<Border>("TargetsPanel").Visibility == Visibility.Collapsed; } }
+
+        void RefreshGuide()
+        {
+            if (guideStep == 0) return;
+            Get<TextBlock>("GuideBody").Text = guidePages[guideStep - 1].Body +
+                (MissingBots && current != null ? " Multi-bot maps show the bot picker here." : "");
+            guideAction.Content = current == null || restoreDemo != null ? null :
+                guideStep == 4 && !current.IsStaticClicking && guideStatic != null ? "Try it on a static map" :
+                MissingBots && guideMulti != null ? "Show a map with several bots" : null;
+            guideAction.Visibility = guideAction.Content == null ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        void TryGuideMap()
+        {
+            var item = guideStep == 4 ? guideStatic : guideMulti;
+            if (current == null || item == null || !guideAction.IsVisible) return;
+            // Leave the library selection alone and restore the actual draft, not a fresh disk copy.
+            var original = current;
+            var path = (string)Window.Tag;
+            var detail = Get<TextBlock>("Subtitle").Text;
+            var edits = settings;
+            var target = activeTarget;
+            var checkedRules = rules.Where(t => t.IsChecked == true).ToArray();
+            var hp = health.Remember();
+            var rg = regen.Remember();
+            string size = sizeBox.Text, speed = speedBox.Text, name = copyName.Text;
+            bool custom = nameIsMine;
+            restoreDemo = () => {
+                ShowEditor(original, path, detail);
+                settings = edits;
+                foreach (var rule in rules) rule.IsChecked = checkedRules.Contains(rule);
+                nameIsMine = custom;
+                ShowScope(target, true);
+                busy = true;
+                hp(); rg();
+                sizeBox.Text = size;
+                speedBox.Text = speed;
+                copyName.Text = name;
+                busy = false;
+                Update();
+                UpdateUpload();
+            };
+            foreach (var rule in rules) rule.IsChecked = false;
+            Open(item);
+            if (current == null) EndDemo();
+            RefreshGuide();
+            guideNext.Focus();
+        }
+
+        void EndDemo()
+        {
+            if (restoreDemo == null) return;
+            restoreDemo();
+            restoreDemo = null;
+        }
+
+        void GuideLayoutUpdated(object sender, EventArgs e) { PlaceGuide(); }
+
+        void PlaceGuide()
+        {
+            if (guideStep == 0 || !guideCard.IsArrangeValid || guideCard.ActualHeight == 0) return;
+            const double gap = 13;
+            double w = main.ActualWidth, h = main.ActualHeight, cw = guideCard.ActualWidth, ch = guideCard.ActualHeight;
+            if (w < 16 || h < 16) return;
+            var zone = Get<FrameworkElement>(MissingBots ? "NotePane" : guidePages[guideStep - 1].Zone);
+            Rect spot = Rect.Empty;
+            if ((guideStep == 1 || current != null) && zone.IsVisible && zone.IsArrangeValid)
+            {
+                spot = zone.TransformToAncestor(main).TransformBounds(new Rect(zone.RenderSize));
+                spot.Intersect(new Rect(1, 1, w - 2, h - 2));
+            }
+            if (spot.Width <= 0 || spot.Height <= 0) spot = Rect.Empty;
+            guideBounds.Rect = new Rect(0, 0, w, h);
+            guideHole.Rect = spot;
+            guideSpot.Visibility = guideNotch.Visibility = spot.IsEmpty ? Visibility.Collapsed : Visibility.Visible;
+            double x = (w - cw) / 2, y = (h - ch) / 2;
+            if (!spot.IsEmpty)
+            {
+                Canvas.SetLeft(guideSpot, spot.Left);
+                Canvas.SetTop(guideSpot, spot.Top);
+                guideSpot.Width = spot.Width;
+                guideSpot.Height = spot.Height;
+                double angle;
+                guideNotch.HorizontalAlignment = HorizontalAlignment.Left;
+                if (guideStep == 1)
+                {
+                    x = spot.Right + gap;
+                    y = 76;
+                    guideNotch.VerticalAlignment = VerticalAlignment.Top;
+                    guideNotch.Margin = new Thickness(-6, 32, 0, 0);
+                    angle = -45;
+                }
+                else
+                {
+                    bool below = spot.Bottom + gap + ch <= h - 8 && (guideStep < 4 || spot.Top - gap - ch < 8);
+                    double tip = spot.Left + spot.Width / 2;
+                    x = guideStep == 6 ? w - cw - 12 : Math.Round(tip - cw / 2);
+                    y = below ? spot.Bottom + gap : spot.Top - gap - ch;
+                    if (guideStep == 6) tip = create.TranslatePoint(new Point(create.ActualWidth / 2, 0), main).X;
+                    double left = Math.Round(Math.Max(14, Math.Min(cw - 26, tip - x - 6)));
+                    guideNotch.VerticalAlignment = below ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+                    guideNotch.Margin = new Thickness(left, below ? -6 : 0, 0, below ? 0 : -6);
+                    angle = below ? 45 : 225;
+                }
+                var rotation = guideNotch.RenderTransform as RotateTransform;
+                if (rotation == null || rotation.Angle != angle) guideNotch.RenderTransform = new RotateTransform(angle);
+            }
+            Canvas.SetLeft(guideCard, Math.Max(8, Math.Min(w - cw - 8, x)));
+            Canvas.SetTop(guideCard, Math.Max(8, Math.Min(h - ch - 8, y)));
         }
 
         // ---- The list ----
@@ -325,6 +640,9 @@ namespace ScenarioTweaker
             if (mine != loadNumber) return;
             all = items;
             if (!IsOnline) ShowLocalList();
+            if (guideStep != 0) FindGuideMaps();
+            else if (!guideStarted && guideFile != null && !File.Exists(guideFile) && !IsOnline && all.Count > 0)
+                OpenGuide();
         }
 
         void ShowLocalList()
@@ -449,6 +767,7 @@ namespace ScenarioTweaker
         void AskDelete()
         {
             if (IsOnline || !delete.IsEnabled || pendingDelete != null) return;
+            CloseGuide(false);
             pendingDelete = list.SelectedItems.Cast<ScenarioInfo>().ToList();
             int count = pendingDelete.Count;
             Get<TextBlock>("DeleteQuestion").Text = "Move " + count + (count == 1 ? " copy" : " copies") + " to the Windows Recycle Bin?";
@@ -553,6 +872,7 @@ namespace ScenarioTweaker
             Get<Grid>("Empty").Visibility = Visibility.Visible;
             lastCopy = null;
             Message(title, text);
+            RefreshGuide();
         }
 
         // Opens a scenario, fetching it through Steam first if it isn't on this PC.
@@ -582,17 +902,26 @@ namespace ScenarioTweaker
         void Open(ScenarioInfo info)
         {
             if (current != null && Equals(Window.Tag, info.Path)) return;
-            try { current = Scenario.Load(info.Path); }
+            Scenario scenario;
+            try { scenario = Scenario.Load(info.Path); }
             catch (Exception e)
             {
                 if (!(e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)) throw;
                 ShowMessage("This scenario can't be opened", e.Message);
                 return;
             }
-            Window.Tag = info.Path;
+            ShowEditor(scenario, info.Path, info.Detail);
             nameIsMine = false;
+            ResetTargets();
+            RefreshGuide();
+        }
+
+        void ShowEditor(Scenario scenario, string path, string detail)
+        {
+            current = scenario;
+            Window.Tag = path;
             Get<TextBlock>("Title").Text = current.Name;
-            Get<TextBlock>("Subtitle").Text = info.Detail;
+            Get<TextBlock>("Subtitle").Text = detail;
             bool compact = current.Targets.Count > 3;
             rows = current.Targets.Select(t => new TargetRow { Target = t, Compact = compact }).ToList();
             var items = Get<ItemsControl>("TargetsList");
@@ -603,14 +932,12 @@ namespace ScenarioTweaker
             Get<Grid>("Empty").Visibility = Visibility.Collapsed;
             Get<Grid>("Editor").Visibility = Visibility.Visible;
             UpdateFolderButtons();
-            ResetTargets();
-            motion.Settle(Get<Grid>("Editor"));
+            if (guideStep == 0) motion.Settle(Get<Grid>("Editor"));
         }
 
         void ResetTargets()
         {
-            settings.Clear();
-            foreach (var t in current.Targets) settings[t] = new Change();
+            settings = current.Targets.ToDictionary(t => t, t => new Change());
             ShowScope(null, true);
         }
 
@@ -924,6 +1251,7 @@ namespace ScenarioTweaker
         void AskUpload(ScenarioInfo item)
         {
             if (IsOnline || list.SelectedItems.Count > 1 || !Library.CanUpload(item) || !Get<Grid>("Main").IsEnabled) return;
+            CloseGuide(false);
             pendingUpload = item;
             uploadedCopy = null;
             recycleLocal.Visibility = Visibility.Collapsed;

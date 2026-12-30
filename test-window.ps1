@@ -175,11 +175,16 @@ $upload = $w.FindName('Upload'); $panel = $w.FindName('UploadDialog')
 $submit = $w.FindName('ConfirmUpload'); $back = $w.FindName('CancelUpload'); $openSteam = $w.FindName('OpenSteam')
 $recycleLocal = $w.FindName('RecycleLocal')
 $agreement = $w.FindName('OpenAgreement'); $message = $w.FindName('UploadStatus')
-function Press-Escape {
-    $key = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($w), 0, [Windows.Input.Key]::Escape)
+function Press-Key([Windows.Input.Key]$code, $source = $w) {
+    $key = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($w), 0, $code)
     $key.RoutedEvent = [Windows.Input.Keyboard]::PreviewKeyDownEvent
-    $w.RaiseEvent($key)
+    $source.RaiseEvent($key)
 }
+function Press-Escape { Press-Key Escape }
+function Bounds-Of($element) {
+    $element.TransformToAncestor($w.Content).TransformBounds([Windows.Rect]::new($element.RenderSize))
+}
+Assert-That (!$w.FindName('GuideOverlay').IsVisible -and $w.FindName('GuideButton').IsVisible) 'existing constructors keep the Guide manual'
 Assert-That ($list.Items.Count -gt 300) "list is filled ($($list.Items.Count))"
 $local = $w.FindName('Local'); $tweaks = $w.FindName('MyTweaks'); $search = $w.FindName('Search')
 $hint = $w.FindName('SearchHint'); $count = $w.FindName('Count'); $refresh = $w.FindName('Refresh')
@@ -394,7 +399,11 @@ $t = [IO.File]::ReadAllText($made)
 Assert-That ($t -match 'MainBBRadius=34\.5' -and $t -match '(?m)^MaxSpeed=1200\.0' -and $t -match '(?m)^Timelimit=60\.0' -and $t -match '(?m)^Timescale=1\.0') 'size up, speed down, timer the same'
 Write-Output "status: $($status.Text)"
 Assert-That ($upload.IsVisible -and $upload.IsEnabled -and $upload.ToolTip -ceq $name.Text -and $list.SelectedItem.Name -eq 'Smoothsphere') 'one new copy has a shortcut beside the success message'
+Press ($w.FindName('GuideButton')); Press ($w.FindName('GuideTicks').Children[5])
+Assert-That ($w.FindName('GuideOverlay').IsVisible -and $upload.IsEnabled) 'the upload shortcut stays available in the tour'
 Press $upload; Wait-Ui 150
+Press ($w.FindName('GuideButton'))
+Assert-That (!$w.FindName('GuideOverlay').IsVisible) 'upload closes the tour and prevents reopening it'
 Assert-That ($panel.IsVisible -and !$w.FindName('Main').IsEnabled -and $w.FindName('UploadName').Text -ceq 'Smoothsphere 50% Bigger 20% Slower' -and
     $w.FindName('UploadDescription') -is [Windows.Controls.TextBlock] -and $w.FindName('UploadDescription').Text -ceq 'Track the target and keep your aim steady. (Edited copy of "Smoothsphere" by Player, made with Scenario Tweaker)' -and
     $w.FindName('UploadPrivate').IsChecked -and $submit.Content -eq 'Upload privately' -and $back.IsDefault -and !$submit.IsDefault) 'shortcut previews the saved scenario and credit, defaults to private and Cancel'
@@ -470,6 +479,11 @@ function Assert-CopyName($what) {
         $above -ge 4 -and $below -ge 4 -and [Math]::Abs($above - $below) -le 2) "$what shows both lines above the status, centered in the dock ($above px above, $below px below)"
 }
 Assert-That ($w.ActualWidth -eq 1100 -and $w.ActualHeight -eq 760) 'the footer is checked at the smallest window size'
+$trigger = Bounds-Of ($w.FindName('GuideButton'))
+foreach ($key in 'Title','Subtitle') {
+    $heading = Bounds-Of ($w.FindName($key))
+    Assert-That ($heading.Width -gt 0 -and $heading.Right -lt $trigger.Left) "long scenario $key clears Guide at minimum size"
+}
 Assert-CopyName 'a long copy name'
 Save-Shot '31-gothic-long-name'
 $draft = $name.Text
@@ -595,7 +609,11 @@ Assert-That ($list.Items.Count -eq 6 -and !($list.Items | Where-Object { !$_.Mad
 $list.SelectAll(); Wait-Ui 100
 Assert-That ($list.SelectedItems.Count -eq 6 -and $delete.Content -eq 'Delete 6 selected' -and $delete.IsEnabled -and $w.Tag -eq $open) 'select all keeps the original editor open'
 Save-Shot '14-selected'
+Press ($w.FindName('GuideButton'))
+Assert-That ($w.FindName('GuideOverlay').IsVisible -and $delete.IsEnabled) 'opening Guide preserves the batch selection'
 Press $delete; $popping = $dialog.HasAnimatedProperties -and $dialog.Children[0].RenderTransform.HasAnimatedProperties; Wait-Ui 100; Save-Shot '15-confirm'
+Press ($w.FindName('GuideButton'))
+Assert-That (!$w.FindName('GuideOverlay').IsVisible) 'delete closes the tour and prevents reopening it'
 Assert-That ($dialog.IsVisible -and !$w.FindName('Main').IsEnabled -and $question.Text -like '*6 copies*Windows Recycle Bin*' -and $names.Items.Contains($copies[0].Name) -and $names.Items[5] -eq 'and 1 more' -and $cancel.IsDefault -and !$confirm.IsDefault) 'one confirmation shows count, names, destination and defaults to Cancel'
 Wait-Ui 200
 Assert-That ($popping -eq [Windows.SystemParameters]::ClientAreaAnimation -and $dialog.Opacity -eq 1 -and $dialog.Children[0].RenderTransform.ScaleX -eq 1 -and
@@ -1198,6 +1216,16 @@ $w = $missing.Window; $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.S
 Assert-That ($w.FindName('PickFolder').IsVisible -and !$w.FindName('Create').IsVisible -and $w.FindName('Upload').IsVisible -and
     !$w.FindName('Upload').IsEnabled -and $w.FindName('RelicDagger').IsVisible) 'missing library replaces Create with Choose folder'
 Save-Shot '7-notfound'
+Press ($w.FindName('GuideButton')); Wait-Ui 200
+Assert-That ($w.FindName('GuideOverlay').IsVisible -and $w.FindName('GuideSpot').IsVisible) 'manual Guide opens without a library'
+foreach ($step in 2..6) {
+    Press ($w.FindName('GuideNext')); $w.UpdateLayout()
+    $r = Bounds-Of ($w.FindName('GuideCard'))
+    Assert-That (!$w.FindName('GuideSpot').IsVisible -and !$w.FindName('GuideNotch').IsVisible -and
+        [Math]::Abs($r.Left * 2 + $r.Width - $w.Content.ActualWidth) -le 1 -and
+        [Math]::Abs($r.Top * 2 + $r.Height - $w.Content.ActualHeight) -le 1) "no map centers step $step without a broken frame"
+}
+Press-Escape
 $w.FindName('Online').IsChecked = $true
 $list = $w.FindName('Scenarios')
 Wait-For { $list.Items.Count -gt 0 } 5
@@ -1219,6 +1247,146 @@ foreach ($tab in 'Online','Local') {
     Assert-That ($w.FindName('Editor').IsVisible -and $w.FindName('Title').Text -eq 'Smoothsphere' -and
         $folder.Visibility -eq 'Collapsed' -and $create.Visibility -eq 'Visible' -and $create.IsEnabled) "the opened scenario keeps Create available on $tab"
 }
+$w.Close()
+
+# The only guide marker these windows can write lives under the temporary practice folder.
+$marker = Join-Path $tmp 'tour\guide.txt'
+function Open-GuideWindow {
+    $tour = [ScenarioTweaker.MainView]::new($lib, $null, $steam.Uploader(), $steam.Opener(), $online.Search, $online.Fetch, $marker)
+    $script:w = $tour.Window
+    $w.WindowStartupLocation = 'Manual'; $w.Left = -6000; $w.Top = 0; $w.ShowActivated = $false; $w.ShowInTaskbar = $false
+    $script:list = $w.FindName('Scenarios')
+    $w.Show()
+    Wait-For { $list.Items.Count -gt 0 } 10
+    Wait-Ui 250
+}
+function Assert-GuideStep($step, $zone) {
+    Wait-Ui 230
+    $w.UpdateLayout()
+    $main = $w.FindName('Main')
+    $spot = Bounds-Of ($w.FindName('GuideSpot'))
+    $card = Bounds-Of ($w.FindName('GuideCard'))
+    $area = Bounds-Of ($w.FindName($zone))
+    $counter = $w.FindName('GuideCounter')
+    $number = [Windows.Documents.TextRange]::new($counter.ContentStart, $counter.ContentEnd).Text
+    $tick = $w.FindName('GuideTicks').Children[$step-1]
+    $label = "$number at $($w.ActualWidth) x $($w.ActualHeight)"
+    Assert-That ($main.IsEnabled -and $w.FindName('GuideOverlay').IsVisible -and $number -ceq ('{0:00} / 06' -f $step) -and
+        $tick.Tag -eq 'active' -and $tick.Content -eq ('{0:00}' -f $step) -and $w.FindName('GuideTitle').Text -ceq $titles[$step-1] -and
+        $w.FindName('GuideBack').IsEnabled -eq ($step -gt 1)) "$label shows the right step, tick and Back state"
+    Assert-That ($w.FindName('GuideSpot').IsVisible -and $spot.Width -gt 0 -and $spot.Height -gt 0 -and
+        [Math]::Abs($spot.Top - $area.Top) -le 1 -and [Math]::Abs($spot.Bottom - $area.Bottom) -le 1 -and
+        [Math]::Abs($spot.Left - $area.Left) -le 1 -and [Math]::Abs($spot.Right - $area.Right) -le 1 -and
+        $spot.Left -ge 0 -and $spot.Top -ge 0 -and $spot.Right -le $main.ActualWidth -and $spot.Bottom -le $main.ActualHeight) "$label frames $zone ($spot)"
+    Assert-That (!$card.IntersectsWith($spot) -and $card.Left -ge 8 -and $card.Top -ge 8 -and
+        $card.Right -le $main.ActualWidth - 8 -and $card.Bottom -le $main.ActualHeight - 8 -and
+        $w.FindName('GuideNotch').IsVisible -and ($step -ne 1 -or $card.Left -gt $spot.Right)) "$label card clears frame and window edges ($card)"
+    $lit = [Windows.Point]::new($spot.Left+30, $spot.Top+$spot.Height/2)
+    $dark = if ($step -eq 1) { [Windows.Point]::new(700,20) } else { [Windows.Point]::new(100,120) }
+    $scrim = $w.FindName('GuideScrim')
+    Assert-That ($w.Content.InputHitTest($dark) -eq $scrim -and $w.Content.InputHitTest($lit) -ne $scrim -and
+        !$scrim.Data.FillContains($lit) -and $scrim.Data.FillContains($dark)) "$label blocks clicks only in the dim area"
+}
+$titles = 'Library & My Tweaks','Live 1:1 Stage','Size, Speed, HP & Regen','Static Modes','Per-Bot Tweaks','Safe Copy & Steam Upload'
+$zones = 'LibraryPane','StagePane','ControlsPane','StaticStrip','TargetsPanel','ActionFooter'
+Open-GuideWindow
+$guide = $w.FindName('GuideButton'); $next = $w.FindName('GuideNext'); $ticks = $w.FindName('GuideTicks').Children
+$overlay = $w.FindName('GuideOverlay'); $action = $w.FindName('GuideAction'); $title = $w.FindName('Title')
+$items = $w.FindName('TargetsList')
+Assert-That ($overlay.IsVisible -and $w.FindName('Empty').IsVisible -and !$w.Tag -and !(Test-Path $marker) -and
+    $ticks.Count -eq 6 -and (Part $guide 'band') -and [Windows.Automation.AutomationProperties]::GetName($guide) -eq 'Guide') 'first launch opens the tour before a map is selected'
+$header = Bounds-Of $guide
+Assert-GuideStep 1 LibraryPane
+$hit = $w.Content.InputHitTest([Windows.Point]::new($header.Left+$header.Width/2, $header.Top+$header.Height/2))
+Assert-That ($hit -eq $guide -or $guide.IsAncestorOf($hit)) 'Guide is clickable above the dimmed header'
+Press-Key Right ($w.FindName('Search'))
+Assert-That ($w.FindName('GuideTitle').Text -eq $titles[0]) 'arrow keys in search stay in the text box'
+Press $next
+Wait-For { $w.FindName('Editor').IsVisible } 10
+Assert-That ($title.Text -eq $vgs -and $list.SelectedItem.Path -eq $w.Tag -and $items.Items.Count -gt 1 -and
+    (Bounds-Of $guide) -eq $header) 'Next selects a local multi-bot map and keeps Guide in the exact same position'
+Press ($w.FindName('GuideBack'))
+Assert-That ($w.FindName('GuideTitle').Text -ceq $titles[0]) 'Back returns to the library'
+Press $ticks[2]; Press-Key Left
+Assert-That ($w.FindName('GuideTitle').Text -ceq $titles[1]) 'a tick jumps to step 3 and Left goes back to step 2'
+Press-Key Right
+Assert-That ($w.FindName('GuideTitle').Text -ceq $titles[2]) 'Right advances one step'
+Press $guide
+Assert-That (!$overlay.IsVisible -and !(Test-Path $marker)) 'toggling Guide off does not mark the tour seen'
+Press $guide
+foreach ($size in @(@(1120,820),@(1100,760))) {
+    $w.Width = $size[0]; $w.Height = $size[1]
+    foreach ($step in 1..6) {
+        if ($step -eq 1) { Press $ticks[0] } else { Press $next }
+        Assert-GuideStep $step $zones[$step-1]
+        if ($w.Width -eq 1120 -and $step -eq 1) { Save-Shot '42-guide-step1' }
+        if ($w.Width -eq 1120 -and $step -eq 4) {
+            Assert-That ($action.IsVisible -and $action.Content -ceq 'Try it on a static map') 'moving scenario offers the static demo'
+            Save-Shot '43-guide-step4'
+            Press $action
+            Assert-That ([ScenarioTweaker.Scenario]::Load($w.Tag).IsStaticClicking -and !$action.IsVisible) 'static link opens a real local static map'
+            Assert-GuideStep 4 StaticStrip
+        }
+        if ($step -eq 5) {
+            Assert-That ($title.Text -ceq $vgs -and !$action.IsVisible) 'step 5 shows the original VGS bot picker'
+            if ($w.Width -eq 1100) { Save-Shot '44-guide-step5' }
+        }
+        if ($w.Width -eq 1100 -and $step -eq 6) { Save-Shot '45-guide-step6' }
+    }
+}
+Assert-That ($next.Content -ceq 'Start tweaking' -and !(Test-Path $marker)) 'the marker is absent until the tour is dismissed'
+Press $next
+Assert-That (!$overlay.IsVisible -and [IO.File]::ReadAllText($marker) -ceq 'seen=1') 'Start tweaking finishes and writes the temporary marker'
+$w.Close()
+Open-GuideWindow
+$guide = $w.FindName('GuideButton'); $overlay = $w.FindName('GuideOverlay'); $action = $w.FindName('GuideAction')
+$ticks = $w.FindName('GuideTicks').Children
+Assert-That (!$overlay.IsVisible -and $guide.IsVisible) 'the second launch reads the marker and stays closed'
+[IO.File]::Delete($marker)
+Press $guide
+Assert-GuideStep 1 LibraryPane
+Press $ticks[4]
+Wait-For { $w.FindName('TargetsPanel').IsVisible } 10
+Assert-GuideStep 5 TargetsPanel
+Press ($w.FindName('GuideSkip'))
+Assert-That (!$overlay.IsVisible -and [IO.File]::ReadAllText($marker) -ceq 'seen=1') 'Skip writes the temporary marker'
+[IO.File]::Delete($marker)
+Open-Local Smoothsphere
+$single = $w.Tag
+$w.FindName('SizeBox').Text = '125'
+$w.FindName('CopyName').Text = 'My unsaved draft'
+Tick HealthChips 50; Tick HealthChips 200
+Press $guide; Press $ticks[4]
+Wait-For { $action.IsVisible } 10
+Assert-GuideStep 5 NotePane
+Assert-That ($action.Content -ceq 'Show a map with several bots' -and $w.FindName('GuideBody').Text.EndsWith('Multi-bot maps show the bot picker here.')) 'one bot offers the multi-bot demo with an explanation'
+Press $action
+Assert-GuideStep 5 TargetsPanel
+Assert-That ($w.Tag -ne $single -and $w.FindName('TargetsList').Items.Count -gt 1 -and !$action.IsVisible) 'multi-bot link opens the real picker'
+Press ($w.FindName('GuideNext'))
+Assert-That ($w.Tag -eq $single -and $list.SelectedItem.Path -eq $single -and $w.FindName('SizeBox').Text -eq '125' -and
+    $w.FindName('CopyName').Text -eq 'My unsaved draft' -and $w.FindName('Create').Content -eq 'Create 2 copies') 'leaving the demo restores the original map, slider, custom name and batch'
+Press $ticks[4]; Press $action; Press-Escape
+Assert-That (!$overlay.IsVisible -and $w.Tag -eq $single -and [Windows.Input.FocusManager]::GetFocusedElement($w) -eq $guide -and
+    [IO.File]::ReadAllText($marker) -ceq 'seen=1') 'Escape restores the map, focuses Guide and marks the tour seen'
+Press $guide; Press $ticks[5]; Press-Key Right
+Assert-That (!$overlay.IsVisible) 'Right on step 6 finishes the tour'
+$w.Close()
+
+# No matching examples, and a file in place of the preferences directory.
+$lib = [ScenarioTweaker.Library]::new((Join-Path $tmp 'single-map'))
+$null = New-Item -ItemType Directory -Force $lib.WorkshopFolder
+Add-PracticeScenario 'One moving target'
+$marker = Join-Path $marker 'guide.txt'
+Open-GuideWindow
+Press ($w.FindName('GuideTicks').Children[3])
+Wait-For { $w.FindName('Editor').IsVisible } 5
+Assert-That ($w.FindName('Title').Text -eq 'One moving target' -and !$w.FindName('GuideAction').IsVisible) 'first local map opens when there is no multi-bot map, without a missing static demo link'
+Press ($w.FindName('GuideNext'))
+Assert-GuideStep 5 NotePane
+Assert-That (!$w.FindName('GuideAction').IsVisible) 'no multi-bot link when the example is unavailable'
+Press-Escape
+Assert-That (!$w.FindName('GuideOverlay').IsVisible -and ![IO.File]::Exists($marker)) 'an unwritable preferences directory never blocks dismissal'
 $w.Close()
 }
 finally {

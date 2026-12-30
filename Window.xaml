@@ -174,11 +174,60 @@
               </Border>
             </Grid>
             <ControlTemplate.Triggers>
+              <Trigger Property="Name" Value="GuideButton">
+                <Setter TargetName="root" Property="Margin" Value="0,14"/>
+                <Setter TargetName="b" Property="BorderBrush" Value="#3F3F46"/>
+                <Setter TargetName="b" Property="BorderThickness" Value="1"/>
+                <Setter TargetName="b" Property="CornerRadius" Value="4"/>
+                <Setter TargetName="wash" Property="CornerRadius" Value="4"/>
+                <Setter TargetName="band" Property="CornerRadius" Value="4"/>
+                <Setter TargetName="rim" Property="CornerRadius" Value="4"/>
+              </Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.3"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
+    </Style>
+
+    <Style x:Key="GuideGhost" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="{StaticResource Soft}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Background="Transparent">
+              <ContentPresenter x:Name="label" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="label" Property="TextElement.Foreground" Value="White"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="label" Property="TextElement.Foreground" Value="White"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.7"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="GuideTick" TargetType="Button" BasedOn="{StaticResource GuideGhost}">
+      <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Width" Value="20"/>
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="Margin" Value="0,0,3,0"/>
+      <Setter Property="BorderThickness" Value="0,2,0,0"/>
+      <Setter Property="BorderBrush" Value="#2A2A30"/>
+      <Setter Property="Foreground" Value="{StaticResource Dim}"/>
+      <Style.Triggers>
+        <Trigger Property="Tag" Value="done">
+          <Setter Property="BorderBrush" Value="{StaticResource Dim}"/>
+          <Setter Property="Foreground" Value="{StaticResource Soft}"/>
+        </Trigger>
+        <Trigger Property="Tag" Value="active">
+          <Setter Property="BorderBrush" Value="White"/>
+          <Setter Property="Foreground" Value="White"/>
+        </Trigger>
+      </Style.Triggers>
     </Style>
 
     <Style x:Key="Blank" TargetType="RepeatButton">
@@ -397,7 +446,7 @@
       <Grid.ColumnDefinitions><ColumnDefinition Width="300"/><ColumnDefinition/></Grid.ColumnDefinitions>
       <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="72"/></Grid.RowDefinitions>
 
-      <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
+      <Border x:Name="LibraryPane" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
         <DockPanel>
           <Border DockPanel.Dock="Top" Style="{StaticResource Section}" Height="56">
             <TextBlock Text="Scenario Tweaker" FontSize="22" FontWeight="SemiBold" Margin="18,0" VerticalAlignment="Center"/>
@@ -462,7 +511,7 @@
           <RowDefinition Height="122"/><RowDefinition Height="74"/><RowDefinition Height="Auto"/><RowDefinition Height="40"/>
         </Grid.RowDefinitions>
         <Border Style="{StaticResource Section}" Grid.ColumnSpan="2">
-          <DockPanel Margin="20,0" VerticalAlignment="Center">
+          <DockPanel Margin="20,0,108,0" VerticalAlignment="Center">
             <Viewbox StretchDirection="DownOnly" MaxHeight="46">
               <TextBlock x:Name="Title" FontSize="26" FontWeight="SemiBold" MaxWidth="610" MaxHeight="78" LineHeight="26" Margin="0,3,0,-3"
                          LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
@@ -472,6 +521,9 @@
           </DockPanel>
         </Border>
 
+        <!-- Measure both halves together without changing the preview or slider layout. -->
+        <Border x:Name="StagePane" Grid.Row="1" Grid.ColumnSpan="2" IsHitTestVisible="False"/>
+        <Border x:Name="ControlsPane" Grid.Row="2" Grid.RowSpan="2" Grid.ColumnSpan="2" IsHitTestVisible="False"/>
         <Image x:Name="StageArt" Grid.Row="1" Grid.ColumnSpan="2" Panel.ZIndex="0" Opacity="0.16"
                Stretch="Uniform" Margin="0,10,0,16" ClipToBounds="True" IsHitTestVisible="False"
                HorizontalAlignment="Center" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
@@ -550,7 +602,7 @@
           </DockPanel>
         </Border>
         <Border Grid.Row="1" Grid.RowSpan="3" Grid.Column="1" Panel.ZIndex="2" Width="1" HorizontalAlignment="Left" Background="{StaticResource Line}"/>
-        <Border Grid.Row="4" Grid.ColumnSpan="2" Style="{StaticResource Section}" Padding="20,8,20,8">
+        <Border x:Name="StaticStrip" Grid.Row="4" Grid.ColumnSpan="2" Style="{StaticResource Section}" Padding="20,8,20,8">
           <StackPanel VerticalAlignment="Center">
             <StackPanel Orientation="Horizontal" Margin="-2,0,0,0">
               <ToggleButton x:Name="NeverMiss" Style="{StaticResource RuleToggle}" Content="Never Miss" ToolTip="A missed click ends the run"/>
@@ -615,7 +667,7 @@
             </ScrollViewer>
           </StackPanel>
         </Border>
-        <DockPanel Grid.Row="6" Grid.ColumnSpan="2" Margin="20,0,12,0">
+        <DockPanel x:Name="NotePane" Grid.Row="6" Grid.ColumnSpan="2" Margin="20,0,12,0">
           <Button x:Name="Reset" DockPanel.Dock="Right" Content="Reset all" Padding="10,4" FontSize="14" Background="Transparent"
                   Foreground="{StaticResource Soft}" VerticalAlignment="Center"/>
           <TextBlock x:Name="Note" Style="{StaticResource Detail}" VerticalAlignment="Center" Margin="0,0,12,0"/>
@@ -629,6 +681,7 @@
                 IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
         <TextBlock x:Name="Count" Style="{StaticResource Detail}" FontSize="13.5" VerticalAlignment="Center"/>
       </DockPanel>
+      <Border x:Name="ActionFooter" Grid.Row="1" Grid.Column="1" IsHitTestVisible="False"/>
       <DockPanel Grid.Row="1" Grid.Column="1" Margin="20,0,16,0" VerticalAlignment="Center">
         <Button x:Name="PickFolder" DockPanel.Dock="Right" Content="Choose folder" Visibility="Collapsed"/>
         <Button x:Name="Create" DockPanel.Dock="Right" Content="Create copy" Padding="21,9" FontWeight="SemiBold" Background="White"
@@ -650,6 +703,66 @@
           </StackPanel>
         </Grid>
       </DockPanel>
+    </Grid>
+    <Grid x:Name="GuideOverlay" Visibility="Collapsed">
+      <Path x:Name="GuideScrim" Fill="#AD050507"/>
+      <Canvas x:Name="GuideCanvas">
+        <Border x:Name="GuideSpot" BorderBrush="#E4E4E7" BorderThickness="1" CornerRadius="2" IsHitTestVisible="False">
+          <Border.Effect><DropShadowEffect Color="White" BlurRadius="16" ShadowDepth="0" Opacity="0.16"/></Border.Effect>
+        </Border>
+        <Grid x:Name="GuideCard" Width="360" KeyboardNavigation.TabNavigation="Cycle">
+          <Grid RenderTransformOrigin="0.5,0.5">
+            <Border CornerRadius="3" Background="{StaticResource Card}">
+              <Border.Effect><DropShadowEffect Color="Black" BlurRadius="26" ShadowDepth="10" Direction="270" Opacity="0.6"/></Border.Effect>
+            </Border>
+            <Border Background="{StaticResource Card}" BorderBrush="#303036" BorderThickness="1" CornerRadius="3" Padding="16,13,16,15">
+              <StackPanel>
+                <DockPanel Height="24">
+                  <TextBlock x:Name="GuideCounter" FontFamily="Cascadia Mono, Consolas" FontSize="12"
+                             Foreground="{StaticResource Soft}" VerticalAlignment="Center"><Run x:Name="GuideNumber" Foreground="White"/> / 06</TextBlock>
+                  <Button x:Name="GuideSkip" Style="{StaticResource GuideGhost}" Content="Skip" DockPanel.Dock="Right" Width="32"/>
+                  <Grid Margin="10,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="54"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <Border Background="#303036" Height="1"/>
+                    <Image x:Name="GuideDagger" Grid.Column="1" Height="52" Width="52" Margin="0,-14"
+                           RenderOptions.BitmapScalingMode="HighQuality" RenderTransformOrigin="0.5,0.5">
+                      <Image.RenderTransform><RotateTransform Angle="-90"/></Image.RenderTransform>
+                    </Image>
+                    <Border Grid.Column="2" Background="#303036" Height="1"/>
+                  </Grid>
+                </DockPanel>
+                <TextBlock x:Name="GuideTitle" Foreground="White" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,3"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock x:Name="GuideBody" Foreground="#C4C4C8" FontSize="14.5" TextWrapping="Wrap" LineHeight="19"/>
+                <Button x:Name="GuideAction" Style="{StaticResource GuideGhost}" Foreground="White" Visibility="Collapsed"
+                        FontSize="14.5" FontWeight="Medium" HorizontalAlignment="Left" Margin="0,3,0,0">
+                  <Button.ContentTemplate><DataTemplate><TextBlock Text="{Binding}" TextDecorations="Underline"/></DataTemplate></Button.ContentTemplate>
+                </Button>
+                <DockPanel Margin="0,14,0,0">
+                  <StackPanel x:Name="GuideTicks" Orientation="Horizontal" VerticalAlignment="Bottom"/>
+                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="GuideBack" Content="Back" Padding="12,4" Margin="0,0,6,0"/>
+                    <Button x:Name="GuideNext" Content="Next" Padding="13,4" FontWeight="SemiBold" Background="White" Foreground="#09090B"/>
+                  </StackPanel>
+                </DockPanel>
+              </StackPanel>
+            </Border>
+            <Border x:Name="GuideNotch" Width="11" Height="11" Background="{StaticResource Card}" BorderBrush="#303036"
+                    BorderThickness="1,1,0,0" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False"/>
+          </Grid>
+        </Grid>
+      </Canvas>
+    </Grid>
+    <!-- A single header control stays accessible above the scrim on both screens. -->
+    <Grid VerticalAlignment="Top" IsEnabled="{Binding IsEnabled, ElementName=Main}">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <Button x:Name="GuideButton" AutomationProperties.Name="Guide" Grid.Column="1" Height="56" Margin="0,0,20,0"
+              HorizontalAlignment="Right" VerticalAlignment="Center" Background="{StaticResource Card}" Padding="9,0,11,0">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="?" FontFamily="Cascadia Mono, Consolas" FontSize="13" VerticalAlignment="Center" Margin="0,0,6,0"/>
+          <TextBlock Text="Guide"/>
+        </StackPanel>
+      </Button>
     </Grid>
     <!-- Each dialog's first child is its card: it pops in from 96%. The shadow sits on a plain copy of the card's
          shape behind it, so the text on the card keeps its sharp ClearType rendering. -->
